@@ -1,6 +1,7 @@
 package com.playrx.live.audio
 
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Projects + Live Set (2026-11-08) — save/load for a whole project,
@@ -118,7 +119,7 @@ object ProjectFile {
         val start = json.indexOf(key)
         if (start < 0) return null
         var i = start + key.length
-        val open = json[i]
+        val open = json.getOrNull(i) ?: return null
         if (open != '[' && open != '{') return null
         val close = if (open == '[') ']' else '}'
         var depth = 0
@@ -182,10 +183,11 @@ data class ProjectMeta(val name: String, val lastModified: Long)
 
 object ProjectStore {
     private const val DIR = "projects"
+    private const val MAX_NAME_LENGTH = 48
 
     fun sanitizeName(name: String): String {
         val clean = name.trim().replace(Regex("[^A-Za-z0-9 _\\-()]+"), "").trim()
-        return clean.ifBlank { "Untitled" }.take(48)
+        return clean.ifBlank { "Untitled" }.take(MAX_NAME_LENGTH).trimEnd()
     }
 
     private fun dir(context: android.content.Context): File {
@@ -202,31 +204,53 @@ object ProjectStore {
             .sortedByDescending { it.lastModified }
     }
 
-    fun save(context: android.content.Context, name: String, json: String): Boolean {
-        return try {
-            val file = File(dir(context), sanitizeName(name) + ".json")
-            file.writeText(json)
-            true
-        } catch (_: Exception) {
-            false
+    fun save(context: android.content.Context, requestedName: String, data: (String) -> ProjectData): String? =
+        save(dir(context), requestedName, data)
+
+    @Synchronized
+    internal fun save(directory: File, requestedName: String, data: (String) -> ProjectData): String? {
+        val name = if (requestedName.isBlank()) {
+            generateSequence(1) { it + 1 }.map { "Project $it" }
+        } else {
+            val base = sanitizeName(requestedName)
+            sequenceOf(base) + generateSequence(2) { it + 1 }.map {
+                val suffix = " ($it)"
+                base.take(MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix
+            }
+        }.first { !File(directory, "$it.json").exists() }
+        val file = File(directory, "$name.json")
+        val saved = writeAtomically(file) { temp ->
+            val json = ProjectFile.toJson(data(name))
+            FileOutputStream(temp).use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
         }
+        return name.takeIf { saved }
     }
 
     fun load(context: android.content.Context, name: String): String? {
         return try {
-            val file = File(dir(context), sanitizeName(name) + ".json")
-            if (!file.exists()) null else file.readText()
+            projectFile(dir(context), name).takeIf { it.isFile }?.readText()
         } catch (_: Exception) {
             null
         }
     }
 
+    @Synchronized
     fun delete(context: android.content.Context, name: String): Boolean {
         return try {
-            File(dir(context), sanitizeName(name) + ".json").delete()
+            projectFile(dir(context), name).delete()
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun projectFile(directory: File, name: String): File {
+        // Older saves could end in a space when a name was truncated.
+        val exact = File(directory, "$name.json")
+        if (exact.parentFile == directory && exact.isFile) return exact
+        return File(directory, "${sanitizeName(name)}.json")
     }
 
     fun recordingsDir(context: android.content.Context): File {

@@ -5,6 +5,9 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** A completed mono capture and the number of valid frames in its buffer. */
+internal class MasterRecording(val samples: ShortArray, val frames: Int)
+
 /**
  * WAV export (2026-11-08) — Master Audio recording writes the live
  * mix to a 16-bit PCM WAV file, pure Kotlin + java.io so the writer
@@ -16,40 +19,57 @@ import java.nio.ByteOrder
  * tanh; this is the last-resort guard for an offline render).
  */
 object WavWriter {
-    fun writeWav(file: File, samples: FloatArray, sampleRate: Int, channels: Int = 1): Boolean {
-        if (samples.isEmpty() || sampleRate <= 0 || channels !in 1..2) return false
-        return try {
-            val bytesPerSample = 2
-            val blockAlign = channels * bytesPerSample
-            val byteRate = sampleRate * blockAlign
-            val frames = samples.size / channels
+    fun writeWav(file: File, samples: FloatArray, sampleRate: Int, channels: Int = 1): Boolean =
+        writePcm(file, samples.size, sampleRate, channels) { i ->
+            (samples[i].coerceIn(-1f, 1f) * 32767).toInt().toShort()
+        }
+
+    @Synchronized
+    internal fun saveMasterRecording(directory: File, name: String, recording: MasterRecording): File? {
+        val names = sequenceOf(name) + generateSequence(2) { it + 1 }.map { "$name-$it" }
+        val file = names.map { File(directory, "$it.wav") }.first { !it.exists() }
+        val saved = writePcm(file, recording.frames, SampleBank.SAMPLE_RATE, 1) { recording.samples[it] }
+        return file.takeIf { saved }
+    }
+
+    private inline fun writePcm(
+        file: File,
+        sampleCount: Int,
+        sampleRate: Int,
+        channels: Int,
+        sampleAt: (Int) -> Short,
+    ): Boolean {
+        if (sampleRate <= 0 || channels !in 1..2 || sampleCount < channels) return false
+        return writeAtomically(file) { temp ->
+            val blockAlign = channels * 2
+            val frames = sampleCount / channels
             val dataSize = frames * blockAlign
             val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
             header.put("RIFF".toByteArray(Charsets.US_ASCII))
             header.putInt(36 + dataSize)
-            header.put("WAVE".toByteArray(Charsets.US_ASCII))
-            header.put("fmt ".toByteArray(Charsets.US_ASCII))
+            header.put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
             header.putInt(16)
             header.putShort(1) // PCM
             header.putShort(channels.toShort())
             header.putInt(sampleRate)
-            header.putInt(byteRate)
+            header.putInt(sampleRate * blockAlign)
             header.putShort(blockAlign.toShort())
             header.putShort(16) // bits per sample
             header.put("data".toByteArray(Charsets.US_ASCII))
             header.putInt(dataSize)
-            FileOutputStream(file).use { out ->
+            FileOutputStream(temp).use { out ->
                 out.write(header.array())
-                val pcm = ByteBuffer.allocate(frames * blockAlign).order(ByteOrder.LITTLE_ENDIAN)
+                val pcm = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN)
                 for (i in 0 until frames * channels) {
-                    val v = samples[i].coerceIn(-1f, 1f)
-                    pcm.putShort((v * 32767).toInt().toShort())
+                    if (!pcm.hasRemaining()) {
+                        out.write(pcm.array())
+                        pcm.clear()
+                    }
+                    pcm.putShort(sampleAt(i))
                 }
-                out.write(pcm.array())
+                out.write(pcm.array(), 0, pcm.position())
+                out.fd.sync()
             }
-            true
-        } catch (_: Exception) {
-            false
         }
     }
 

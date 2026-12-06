@@ -247,15 +247,19 @@ object SampleBank {
 }
 
 class PlaybackEngine {
+    // Playback mutations and rendering share the engine monitor. Each block
+    // observes one state, and AudioTrack writes and sample processing stay outside it.
+    @Volatile
     var bpm: Float = 120f
-    var isPlaying: Boolean = false
         private set
-    var masterVolume: Float = 0.8f
+    @Volatile var isPlaying: Boolean = false
+        private set
+    @Volatile @set:Synchronized var masterVolume: Float = 0.8f
 
     /** FX panel state (2026-11-08, see FxEngine.kt). The mixer
      * reads it every block; the UI writes it through the setters
      * below so beat-repeat enable/disable can freeze its slice. */
-    var fxState: FxState = FxState()
+    @Volatile var fxState: FxState = FxState()
         private set
     // Per-column filter state, stereo (see the mixer: pan is real
     // stereo since 2026-11-08, so each side has its own state).
@@ -269,24 +273,29 @@ class PlaybackEngine {
     private var repeatLenFrames = 0
     private var repeatActive = false
 
+    @Synchronized
     fun setDelayEnabled(enabled: Boolean) {
         fxState = fxState.copy(delayEnabled = enabled)
     }
 
+    @Synchronized
     fun setDelayDivision(beats: Float) {
         fxState = fxState.copy(delayDivisionBeats = beats.coerceIn(0.25f, 2f))
     }
 
+    @Synchronized
     fun setDelayMix(mix: Float) {
         fxState = fxState.copy(delayMix = mix.coerceIn(0f, 1f))
     }
 
+    @Synchronized
     fun setDelayFeedback(feedback: Float) {
         fxState = fxState.copy(delayFeedback = feedback.coerceIn(0f, 0.95f))
     }
 
     /** Enabling freezes the slice that just played (length =
      * the division at the current BPM) and stutters it until Off. */
+    @Synchronized
     fun setBeatRepeat(repeat: BeatRepeat) {
         if (repeat == fxState.beatRepeat) return
         fxState = fxState.copy(beatRepeat = repeat)
@@ -299,24 +308,29 @@ class PlaybackEngine {
         }
     }
 
+    @Synchronized
     fun setBeatRepeatMix(mix: Float) {
         fxState = fxState.copy(beatRepeatMix = mix.coerceIn(0f, 1f))
     }
 
+    @Synchronized
     fun setMasterFilterCutoff(hz: Float) {
         fxState = fxState.copy(masterFilterCutoffHz = hz.coerceIn(0f, 18000f))
     }
 
+    @Synchronized
     fun setColumnSend(col: Int, value: Float) {
         if (col in 0..7) fxState = fxState.withColumnSend(col, value)
     }
 
+    @Synchronized
     fun setColumnFilter(col: Int, hz: Float) {
         if (col in 0..7) fxState = fxState.withColumnFilter(col, hz)
     }
 
     /** XY pad: X = master filter cutoff (log 80..18000 Hz),
      * Y = delay mix (0..1, top = 1). */
+    @Synchronized
     fun setXy(x: Float, y: Float) {
         fxState = fxState.copy(
             masterFilterCutoffHz = FxMath.xyToCutoff(x),
@@ -333,7 +347,8 @@ class PlaybackEngine {
     // Every step is a StepCell (velocity / offset / duration /
     // roll / pitch), and the store holds the whole sequence list
     // (see Sequencer.kt).
-    val sequenceStore = SequenceStore()
+    @Volatile var sequenceStore = SequenceStore()
+        private set
 
     // SONG timeline (2026-11-08, see SongEngine.kt): the
     // arrangement drives loop pads while the transport runs in
@@ -345,19 +360,21 @@ class PlaybackEngine {
     // one honest exception, noted in docs/SONG.md: a pad the song
     // started is stopped by the song at the clip end even if the
     // player tapped it too in the meantime.
-    val songTimeline = SongTimeline()
+    @Volatile var songTimeline = SongTimeline()
+        private set
     var songEnabled: Boolean = false
         private set
     private var songActivePads = mutableSetOf<Int>()
     private var lastSongBar = 1
 
+    @Synchronized
     fun setSongEnabled(enabled: Boolean) {
         if (songEnabled == enabled) return
         songEnabled = enabled
         if (!enabled) {
             for (pad in songActivePads) {
                 activeLoops.remove(pad)
-                voices.removeAll { it.sourcePad == pad }
+                releasePad(pad)
             }
             songActivePads.clear()
             onLoopsChanged?.invoke(activeLoops.toSet())
@@ -370,6 +387,7 @@ class PlaybackEngine {
      * Loop pads start for their clip's bars; one-shot pads fire
      * once at the clip's start. Called on every bar change while
      * the transport runs in SONG. */
+    @Synchronized
     fun updateSongClips(bar: Int) {
         if (!songEnabled) return
         val songBar = ((bar - 1) % songTimeline.lengthBars.coerceAtLeast(1)) + 1
@@ -377,7 +395,7 @@ class PlaybackEngine {
         val want = active.map { it.pad }.toSet()
         for (pad in songActivePads - want) {
             activeLoops.remove(pad)
-            voices.removeAll { it.sourcePad == pad }
+            releasePad(pad)
         }
         for (clip in active) {
             val pad = clip.pad
@@ -394,51 +412,47 @@ class PlaybackEngine {
         songActivePads = want.toMutableSet()
         onLoopsChanged?.invoke(activeLoops.toSet())
     }
-    var isRecording: Boolean = false
+    @Volatile @set:Synchronized var isRecording: Boolean = false
 
     // Recording modes (2026-11-08, Projects slice): the Rec dropdown.
     // DRUMS is the old isRecording path (pad taps -> sequence).
     // SONG captures loop taps as timeline clips. MASTER captures
     // the live mix to a WAV (see finishMasterRecording).
-    var recordMode: RecordMode = RecordMode.OFF
+    @Volatile var recordMode: RecordMode = RecordMode.OFF
         private set
-    private var songRecordStarts = mutableMapOf<Int, Int>()
-    private val masterCapture = mutableListOf<Float>()
-    private val captureLock = Any()
-    /** Max master capture: 5 minutes of mono 44.1kHz (~53 MB). */
-    private val maxMasterFrames = 44100 * 60 * 5
-    var masterRecording: Boolean = false
+    private val songRecordStarts = mutableMapOf<Int, Int>()
+    private var masterCapture: ShortArray? = null
+    private var masterFrames = 0
+    /** Five minutes of mono 44.1 kHz, stored as 16-bit PCM. */
+    private val maxMasterFrames = SampleBank.SAMPLE_RATE * 60 * 5
+    @Volatile var masterRecording: Boolean = false
         private set
-    /** The 5-minute capture cap was hit; recording stopped itself. */
-    var masterCaptureFull: Boolean = false
+    @Volatile var masterCaptureFull: Boolean = false
         private set
 
     fun setRecordMode(mode: RecordMode) {
         if (recordMode == mode) return
-        if (recordMode == RecordMode.SONG) closeSongRecordClips()
-        recordMode = mode
-        isRecording = (mode == RecordMode.DRUMS)
-        if (mode == RecordMode.MASTER) {
-            synchronized(captureLock) { masterCapture.clear() }
-            masterCaptureFull = false
-            masterRecording = true
-        } else {
-            masterRecording = false
+        val capture = if (mode == RecordMode.MASTER) ShortArray(maxMasterFrames) else null
+        synchronized(this) {
+            if (recordMode == mode) return
+            if (recordMode == RecordMode.SONG) closeSongRecordClips()
+            recordMode = mode
+            isRecording = (mode == RecordMode.DRUMS)
+            masterCapture = capture
+            masterFrames = 0
+            if (mode == RecordMode.MASTER) masterCaptureFull = false
+            masterRecording = (capture != null)
         }
     }
 
-    /** Stop a master capture and hand the samples to the caller
-     * (null when nothing worth saving was captured, under 0.1 s).
-     * The caller writes the WAV; the engine keeps no copy. */
-    fun finishMasterRecording(): FloatArray? {
+    /** Freeze the take for export. It stays available until the mode changes,
+     * so a failed write can be retried. */
+    @Synchronized
+    internal fun finishMasterRecording(): MasterRecording? {
         masterRecording = false
-        val out = synchronized(captureLock) {
-            val copy = masterCapture.toFloatArray()
-            masterCapture.clear()
-            copy
-        }
-        if (out.size < 4410) return null
-        return out
+        val capture = masterCapture ?: return null
+        return if (masterFrames < SampleBank.SAMPLE_RATE / 10) null
+        else MasterRecording(capture, masterFrames)
     }
 
     private fun rawBarNow(): Int = (totalBeats / 4).toInt() + 1
@@ -488,12 +502,14 @@ class PlaybackEngine {
      * Sounds recording). Returns the step, or -1 when not recording
      * or the pad is invalid. [beats] defaults to the live transport
      * clock; tests pass it explicitly. */
+    @Synchronized
     fun recordPadTap(pad: Int, beats: Double = totalBeats): Int {
         if (!isRecording) return -1
         return sequenceStore.recordTap(pad, beats)
     }
 
     /** Record a scale-keyboard note into the selected sequence. */
+    @Synchronized
     fun recordNote(pad: Int, midi: Int, beats: Double = totalBeats): Int {
         if (!isRecording) return -1
         return sequenceStore.recordNoteStep(pad, beats, ScaleKeyboard.recordedPitch(midi))
@@ -503,8 +519,9 @@ class PlaybackEngine {
      * If recording, the note is also written into the selected
      * sequence on [pad] (the selected pad, passed by the UI). */
     private val noteCache = mutableMapOf<Int, FloatArray>()
+    @Synchronized
     fun playNote(midi: Int, velocity: Float = 0.9f, pad: Int = 0) {
-        if (midi !in 24..108) return
+        if (midi !in 24..108 || pad !in 0 until SampleBank.PAD_COUNT) return
         if (isRecording) recordNote(pad, midi)
         val freq = ScaleKeyboard.frequency(midi)
         val buffer = noteCache.getOrPut(midi) {
@@ -525,14 +542,12 @@ class PlaybackEngine {
     /** Drum View tap: fire a pad once, even if it is a loop pad.
      * Loops keep playing underneath (Remixlive: loops keep playing
      * when you switch to Drum). Records like any other tap. */
+    @Synchronized
     fun triggerOneShot(pad: Int) {
         if (pad !in 0 until SampleBank.PAD_COUNT) return
         if (isRecording) recordPadTap(pad)
-        val vol = effectiveVolume(pad, 1f)
-        if (vol <= 0f) return
-        val imported = importedSampleFor(pad)
-        if (imported != null) pending.add(Voice(imported, 0, vol, pad))
-        else pending.add(Voice(sample(pad), 0, vol, pad))
+        val buffer = importedSampleFor(pad) ?: sample(pad)
+        pending.add(Voice(buffer, 0, 1f, pad))
     }
     private val activeLoops = mutableSetOf<Int>()
     // Loop pads tapped while the transport is running, waiting for
@@ -541,7 +556,9 @@ class PlaybackEngine {
     // it — the whole point of bar sync is that a tap mid-bar must
     // not start a loop mid-bar.
     private val pendingLoops = mutableMapOf<Int, Double>()
+    @Synchronized
     fun armedLoopPads(): Set<Int> = pendingLoops.keys.toSet()
+    @Synchronized
     fun armedLoopPadsWithBeat(): Map<Int, Double> = pendingLoops.toMap()
 
     // Imported samples (SampleEngine, 2026-11-01): per pad, the raw
@@ -552,49 +569,87 @@ class PlaybackEngine {
         val raw: FloatArray,
         val assignment: PadSample,
         val info: SampleInfo,
-        var rendered: FloatArray,
+        val rendered: FloatArray,
     )
-    private val importedPads = mutableMapOf<Int, ImportedPad>()
-    var projectKeyMidi: Int? = null
+    // Prepare rendered samples on the control thread, then publish the
+    // complete map at a block boundary.
+    private val sampleEdits = Any()
+    @Volatile private var importedPads: Map<Int, ImportedPad> = emptyMap()
+    @Volatile var projectKeyMidi: Int? = null
         private set
 
     fun setProjectKey(midiPitchClass: Int?) {
-        projectKeyMidi = midiPitchClass?.let { ((it % 12) + 12) % 12 }
-        refreshImportedSamples()
+        synchronized(sampleEdits) {
+            val key = midiPitchClass?.let { ((it % 12) + 12) % 12 }
+            val rendered = renderImportedSamples(bpm, key)
+            synchronized(this) {
+                projectKeyMidi = key
+                publishImportedPads(rendered)
+            }
+        }
     }
 
     fun assignImportedSample(pad: Int, raw: FloatArray, assignment: PadSample, info: SampleInfo) {
         if (pad !in 0 until SampleBank.PAD_COUNT) return
-        val rendered = SampleEngine.renderPadSample(raw, assignment, info, bpm, projectKeyMidi)
-        importedPads[pad] = ImportedPad(raw, assignment, info, rendered)
-        requestVoiceSwap()
+        synchronized(sampleEdits) {
+            val rendered = SampleEngine.renderPadSample(raw, assignment, info, bpm, projectKeyMidi)
+            publishImportedPads(importedPads + (pad to ImportedPad(raw, assignment, info, rendered)))
+        }
     }
 
-    /** Unload one pad's sample (EDIT Unload): the pad returns to
-     * the built-in synth, its voices stop, and it leaves the loop
-     * and armed sets. The sample stays in the library. */
+    internal fun loadProject(data: ProjectData, decodeSample: (String) -> Pair<FloatArray, SampleInfo>?): Boolean {
+        if (!data.bpm.isFinite() || data.bpm <= 0f || !data.masterVolume.isFinite()) return false
+        val sequences = SequenceStore()
+        if (data.sequencesJson != "[]" && !sequences.loadJson(data.sequencesJson)) return false
+        val song = SongTimeline.fromJson(data.songJson) ?: return false
+        val key = ((data.projectKeyMidi % 12) + 12) % 12
+        synchronized(sampleEdits) {
+            val pads = mutableMapOf<Int, ImportedPad>()
+            for (obj in ProjectFile.splitAssignmentObjects(data.assignmentsJson)) {
+                val (pad, sampleId, assignment) = ProjectFile.padAssignmentFromJson(obj) ?: continue
+                if (pad !in 0 until SampleBank.PAD_COUNT) continue
+                val (raw, info) = decodeSample(sampleId) ?: continue
+                val targetInfo = info.copy(category = SampleStore.categoryForColumn(SampleBank.columnOf(pad)))
+                val rendered = SampleEngine.renderPadSample(raw, assignment, targetInfo, data.bpm, key)
+                pads[pad] = ImportedPad(raw, assignment, targetInfo, rendered)
+            }
+            synchronized(this) {
+                stopAll()
+                bpm = data.bpm
+                projectKeyMidi = key
+                masterVolume = data.masterVolume
+                sequenceStore = sequences
+                songTimeline = song
+                importedPads = pads
+            }
+        }
+        return true
+    }
+
+    /** Unload one pad's sample and return it to the built-in synth. */
     fun clearImportedSample(pad: Int) {
-        if (!importedPads.containsKey(pad)) return
-        importedPads.remove(pad)
-        voices.removeAll { it.sourcePad == pad }
-        gateVoices.remove(pad)
-        activeLoops.remove(pad)
-        pendingLoops.remove(pad)
-        songRecordStarts.remove(pad)
-        onLoopsChanged?.invoke(activeLoops.toSet())
+        synchronized(sampleEdits) {
+            if (pad in importedPads) clearImportedPads(setOf(pad))
+        }
     }
 
-    /** Clear every pad using [sampleId] (delete-sample path):
-     * stops their voices, un-arms and un-activates them. */
     fun clearImportedSamplesById(sampleId: String) {
-        val pads = importedPads.filter { it.value.info.id == sampleId }.keys.toList()
+        synchronized(sampleEdits) {
+            clearImportedPads(importedPads.filterValues { it.info.id == sampleId }.keys)
+        }
+    }
+
+    @Synchronized
+    private fun clearImportedPads(pads: Set<Int>) {
+        if (pads.isEmpty()) return
+        importedPads = importedPads - pads
         for (pad in pads) {
-            importedPads.remove(pad)
-            voices.removeAll { it.sourcePad == pad }
+            releasePad(pad)
             activeLoops.remove(pad)
             pendingLoops.remove(pad)
+            songRecordStarts.remove(pad)
         }
-        if (pads.isNotEmpty()) onLoopsChanged?.invoke(activeLoops.toSet())
+        onLoopsChanged?.invoke(activeLoops.toSet())
     }
 
     fun importedSampleName(pad: Int): String? = importedPads[pad]?.info?.name
@@ -603,78 +658,55 @@ class PlaybackEngine {
     fun importedPadIds(): Set<Int> = importedPads.keys.toSet()
 
     fun updateImportedAssignment(pad: Int, assignment: PadSample) {
-        val cur = importedPads[pad] ?: return
-        importedPads[pad] = cur.copy(
-            assignment = assignment,
-            rendered = SampleEngine.renderPadSample(cur.raw, assignment, cur.info, bpm, projectKeyMidi),
-        )
-        requestVoiceSwap()
+        synchronized(sampleEdits) {
+            val cur = importedPads[pad] ?: return
+            val rendered = SampleEngine.renderPadSample(cur.raw, assignment, cur.info, bpm, projectKeyMidi)
+            publishImportedPads(importedPads + (pad to cur.copy(assignment = assignment, rendered = rendered)))
+        }
     }
 
-    /** Re-detect the tempo of the sample on [pad] from its raw
-     * frames. Returns the detected BPM, or null if no clear tempo.
-     * On success the info (and every pad using that sample) is
-     * updated and re-rendered, like a manual BPM edit. */
+    /** Re-detect the tempo and update every pad using the same sample. */
     fun detectImportedTempo(pad: Int): Float? {
-        val cur = importedPads[pad] ?: return null
-        val detected = SampleEngine.detectBpm(cur.raw, cur.info.sampleRate) ?: return null
-        updateImportedSampleInfo(cur.info.id, cur.info.copy(originalBpm = detected))
-        return detected
+        synchronized(sampleEdits) {
+            val cur = importedPads[pad] ?: return null
+            val detected = SampleEngine.detectBpm(cur.raw, cur.info.sampleRate) ?: return null
+            updateImportedSampleInfo(cur.info.id, cur.info.copy(originalBpm = detected))
+            return detected
+        }
     }
 
-    /** Replace a sample's info (original BPM/key edit) and re-render
-     * every pad that uses that sample. */
     fun updateImportedSampleInfo(sampleId: String, info: SampleInfo) {
-        for ((pad, cur) in importedPads) {
-            if (cur.info.id == sampleId) {
-                importedPads[pad] = cur.copy(
-                    info = info,
-                    rendered = SampleEngine.renderPadSample(cur.raw, cur.assignment, info, bpm, projectKeyMidi),
-                )
+        synchronized(sampleEdits) {
+            val tempo = bpm
+            val key = projectKeyMidi
+            publishImportedPads(importedPads.mapValues { (_, cur) ->
+                if (cur.info.id != sampleId) cur
+                else cur.copy(info = info, rendered = SampleEngine.renderPadSample(cur.raw, cur.assignment, info, tempo, key))
+            })
+        }
+    }
+
+    fun setTempo(tempo: Float) {
+        synchronized(sampleEdits) {
+            val rendered = renderImportedSamples(tempo, projectKeyMidi)
+            synchronized(this) {
+                bpm = tempo
+                publishImportedPads(rendered)
             }
         }
-        requestVoiceSwap()
     }
 
-    /** Re-render every imported pad at the current BPM / project key. */
-    fun refreshImportedSamples() {
-        for ((pad, cur) in importedPads) {
-            importedPads[pad] = cur.copy(
-                rendered = SampleEngine.renderPadSample(cur.raw, cur.assignment, cur.info, bpm, projectKeyMidi),
-            )
+    private fun renderImportedSamples(tempo: Float, key: Int?): Map<Int, ImportedPad> =
+        importedPads.mapValues { (_, cur) ->
+            cur.copy(rendered = SampleEngine.renderPadSample(cur.raw, cur.assignment, cur.info, tempo, key))
         }
-        requestVoiceSwap()
-    }
 
-    /**
-     * Live tempo/key swap (2026-11-02 audit fix, the reported bug).
-     *
-     * Until now, re-rendering only replaced the buffer stored in
-     * [importedPads]. A loop voice already playing holds a direct
-     * reference to the buffer it was started with, so it kept
-     * playing the OLD tempo forever: changing project BPM, tapping
-     * Detect tempo, editing Original BPM, transposing, or changing
-     * the project key did literally nothing to a loop already
-     * sounding. Only stop + re-trigger picked the new render up,
-     * which is why the user reported "detection works but it
-     * doesn't stretch" — the only audible change was the bar-sync
-     * start of a newly tapped loop. Synth loops never had this bug:
-     * they are pattern-driven from the transport clock, so BPM
-     * changes reach them immediately; imported loops are
-     * pre-rendered buffers, so they needed this swap.
-     *
-     * The swap itself runs in the mixer thread (see mixLoop), not
-     * here, so the voice list is never mutated from the UI thread
-     * mid-iteration. This method only flags that a swap is due, and
-     * only when an imported loop is actually active — a BPM change
-     * with no imported loop playing costs nothing.
-     */
-    @Volatile private var voiceSwapRequested = false
+    private var voiceSwapRequested = false
 
-    private fun requestVoiceSwap() {
-        if (activeLoops.any { importedPads.containsKey(it) }) {
-            voiceSwapRequested = true
-        }
+    @Synchronized
+    private fun publishImportedPads(pads: Map<Int, ImportedPad>) {
+        importedPads = pads
+        if (activeLoops.any { it in pads }) voiceSwapRequested = true
     }
 
     /**
@@ -703,8 +735,12 @@ class PlaybackEngine {
     }
 
     /** Stop all voices belonging to one pad (GATE release). */
+    @Synchronized
     fun releasePad(pad: Int) {
         voices.removeAll { it.sourcePad == pad }
+        pending.removeAll { it.sourcePad == pad }
+        delayedVoices.removeAll { it.sourcePad == pad }
+        gateVoices.remove(pad)
     }
 
     /** Waveform peaks for the EDIT panel: the assigned sample's raw
@@ -736,21 +772,21 @@ class PlaybackEngine {
     private val gateVoices = mutableMapOf<Int, Voice>()
 
     /** Pads currently sounding from a hold (test + UI state). */
+    @Synchronized
     fun activeGatePads(): Set<Int> = gateVoices.keys.toSet()
 
+    @Synchronized
     fun pressGatePad(pad: Int) {
         val assignment = importedPads[pad]?.assignment
         if (assignment?.playMode != PlayMode.GATE) return
         if (gateVoices.containsKey(pad)) return
-        val vol = effectiveVolume(pad, 1f)
-        if (vol <= 0f) return
-        val imported = importedSampleFor(pad)
-        val voice = if (imported != null) Voice(imported, 0, vol, pad)
-            else Voice(sample(pad), 0, vol, pad)
+        val buffer = importedSampleFor(pad) ?: return
+        val voice = Voice(buffer, 0, 1f, pad)
         gateVoices[pad] = voice
         pending.add(voice)
     }
 
+    @Synchronized
     fun releaseGatePad(pad: Int) {
         val voice = gateVoices.remove(pad) ?: return
         voices.remove(voice)
@@ -766,45 +802,63 @@ class PlaybackEngine {
     private val columnMuted = BooleanArray(SampleBank.COLUMNS)
     private val columnSolo = BooleanArray(SampleBank.COLUMNS)
 
+    @Synchronized
     fun setPadVolume(pad: Int, volume: Float) {
         if (pad in 0 until SampleBank.PAD_COUNT) padVolumes[pad] = volume.coerceIn(0f, 1f)
     }
 
+    @Synchronized
     fun getPadVolume(pad: Int): Float = if (pad in 0 until SampleBank.PAD_COUNT) padVolumes[pad] else 1f
+    @Synchronized
     fun setPadMuted(pad: Int, muted: Boolean) {
         if (pad in 0 until SampleBank.PAD_COUNT) padMuted[pad] = muted
     }
 
+    @Synchronized
     fun isPadMuted(pad: Int): Boolean = pad in 0 until SampleBank.PAD_COUNT && padMuted[pad]
+    @Synchronized
     fun setPadSolo(pad: Int, solo: Boolean) {
         if (pad in 0 until SampleBank.PAD_COUNT) padSolo[pad] = solo
     }
 
+    @Synchronized
     fun isPadSolo(pad: Int): Boolean = pad in 0 until SampleBank.PAD_COUNT && padSolo[pad]
+    @Synchronized
     fun setColumnVolume(col: Int, volume: Float) {
         if (col in 0 until SampleBank.COLUMNS) columnVolumes[col] = volume.coerceIn(0f, 1f)
     }
 
+    @Synchronized
     fun getColumnVolume(col: Int): Float = if (col in 0 until SampleBank.COLUMNS) columnVolumes[col] else 1f
+    @Synchronized
     fun setColumnMuted(col: Int, muted: Boolean) {
         if (col in 0 until SampleBank.COLUMNS) columnMuted[col] = muted
     }
 
+    @Synchronized
     fun isColumnMuted(col: Int): Boolean = col in 0 until SampleBank.COLUMNS && columnMuted[col]
+    @Synchronized
     fun setColumnSolo(col: Int, solo: Boolean) {
         if (col in 0 until SampleBank.COLUMNS) columnSolo[col] = solo
     }
 
+    @Synchronized
     fun isColumnSolo(col: Int): Boolean = col in 0 until SampleBank.COLUMNS && columnSolo[col]
 
-    /** Effective volume for a pad, applying pad + column mute/solo rules. */
-    private fun effectiveVolume(pad: Int, base: Float): Float {
-        if (pad !in 0 until SampleBank.PAD_COUNT) return base
-        val col = SampleBank.columnOf(pad)
-        if (padMuted[pad] || columnMuted[col]) return 0f
+    private val mixerGainL = FloatArray(SampleBank.PAD_COUNT)
+    private val mixerGainR = FloatArray(SampleBank.PAD_COUNT)
+
+    private fun updateMixerGains() {
         val anySolo = padSolo.any { it } || columnSolo.any { it }
-        if (anySolo && !padSolo[pad] && !columnSolo[col]) return 0f
-        return base * padVolumes[pad] * columnVolumes[col]
+        for (pad in mixerGainL.indices) {
+            val column = SampleBank.columnOf(pad)
+            val audible = !padMuted[pad] && !columnMuted[column] &&
+                (!anySolo || padSolo[pad] || columnSolo[column])
+            val gain = if (audible) padVolumes[pad] * columnVolumes[column] else 0f
+            val (panL, panR) = FxMath.panGains(importedPads[pad]?.assignment?.pan ?: 0f)
+            mixerGainL[pad] = gain * panL
+            mixerGainR[pad] = gain * panR
+        }
     }
 
     fun setStep(track: Int, step: Int, on: Boolean) {
@@ -817,13 +871,14 @@ class PlaybackEngine {
     fun getStep(track: Int, step: Int): Boolean =
         getStepCell(track, step).on
 
+    @Synchronized
     fun activeLoopPads(): Set<Int> = activeLoops.toSet()
 
-    private data class Voice(
+    private class Voice(
         val sample: FloatArray,
         var pos: Int,
         val volume: Float,
-        val sourcePad: Int = -1,
+        val sourcePad: Int,
         val transportLocked: Boolean = false,
         /** Cut the voice short after this many frames (-1 = whole sample).
          * Per-step Duration in the sequencer. */
@@ -844,13 +899,13 @@ class PlaybackEngine {
 
     private val delayedVoices = mutableListOf<DelayedVoice>()
 
-    private val pending = java.util.concurrent.ConcurrentLinkedQueue<Voice>()
+    private val pending = ArrayDeque<Voice>()
     private val voices = mutableListOf<Voice>()
     private var track: AudioTrack? = null
     private var thread: Thread? = null
     @Volatile private var running = false
 
-    private var totalBeats = 0.0
+    @Volatile private var totalBeats = 0.0
     private var lastStep = -1
 
     // One-shot cache so taps don't re-synthesize every time.
@@ -899,11 +954,10 @@ class PlaybackEngine {
         runCatching { track?.stop() }
         runCatching { track?.release() }
         track = null
-        voices.clear()
-        activeLoops.clear()
-        pendingLoops.clear()
+        stopAll()
     }
 
+    @Synchronized
     fun setPlaying(playing: Boolean) {
         isPlaying = playing
         if (!playing) {
@@ -918,21 +972,32 @@ class PlaybackEngine {
         }
     }
 
+    @Synchronized
     fun stopAll() {
         // Stopping closes any open SONG-record clips at this bar,
         // before totalBeats resets to 0 below.
         if (recordMode == RecordMode.SONG) closeSongRecordClips()
         voices.clear()
+        pending.clear()
         delayedVoices.clear()
+        gateVoices.clear()
         songActivePads.clear()
         lastSongBar = 1
         voiceSwapRequested = false
         activeLoops.clear()
         pendingLoops.clear()
-        onLoopsChanged?.invoke(emptySet())
+        delayBuf.fill(0f)
+        delayPos = 0
+        repeatBuf.fill(0f)
+        columnFilterYL.fill(0f)
+        columnFilterYR.fill(0f)
+        masterFilterYL = 0f
+        masterFilterYR = 0f
         isPlaying = false
         lastStep = -1
         totalBeats = 0.0
+        onLoopsChanged?.invoke(emptySet())
+        onStepChanged?.invoke(-1)
         onTransportPositionChanged?.invoke(1, 1, 0f)
     }
 
@@ -948,7 +1013,9 @@ class PlaybackEngine {
      * Tapping an armed pad again cancels the arm; tapping a playing
      * loop stops it immediately (stop is not quantized).
      */
+    @Synchronized
     fun triggerPad(pad: Int) {
+        if (pad !in 0 until SampleBank.PAD_COUNT) return
         // Drums & Sounds recording: every tap lands in the selected
         // sequence, quantized to the nearest 16th (see Sequencer.kt).
         if (isRecording) recordPadTap(pad)
@@ -970,7 +1037,7 @@ class PlaybackEngine {
             } else if (activeLoops.contains(pad)) {
                 activeLoops.remove(pad)
                 // Stop any still-playing voice of this loop pad.
-                voices.removeAll { it.sourcePad == pad }
+                releasePad(pad)
                 // SONG recording: stopping the loop closes its clip.
                 if (recordMode == RecordMode.SONG) closeSongRecordClip(pad)
                 onLoopsChanged?.invoke(activeLoops.toSet())
@@ -1003,11 +1070,7 @@ class PlaybackEngine {
                     SampleBank.columnOf(pad), startBar, 1, pad, SampleBank.PAD_NAMES[pad],
                 )
             }
-            val vol = effectiveVolume(pad, 1f)
-            if (vol > 0f) {
-                if (imported != null) pending.add(Voice(imported, 0, vol, pad))
-                else pending.add(Voice(sample(pad), 0, vol, pad))
-            }
+            pending.add(Voice(imported ?: sample(pad), 0, 1f, pad))
         }
     }
 
@@ -1024,10 +1087,7 @@ class PlaybackEngine {
         // Loop pads with imported samples are voiced by the mixer;
         // synth loop pads use their 16-step pattern there. Imported
         // loops play as a whole buffer, looped by the voice below.
-        if (imported != null) {
-            val vol = effectiveVolume(pad, 1f)
-            if (vol > 0f) pending.add(Voice(imported, 0, vol, pad, transportLocked = true))
-        }
+        if (imported != null) pending.add(Voice(imported, 0, 1f, pad, transportLocked = true))
         onLoopsChanged?.invoke(activeLoops.toSet())
     }
 
@@ -1065,7 +1125,7 @@ class PlaybackEngine {
      * the old code always played the synth from sequencer steps. */
     private fun triggerStepSample(index: Int, volume: Float, sourcePad: Int, cell: StepCell) {
         val pad = if (sourcePad in 0 until SampleBank.PAD_COUNT) sourcePad else index
-        val vol = effectiveVolume(pad, volume * cell.velocity)
+        val vol = volume * cell.velocity
         if (vol <= 0f) return
         val imported = importedSampleFor(pad)
         val buffer = imported ?: pitchedSample(index, cell.pitchSemitones)
@@ -1087,47 +1147,53 @@ class PlaybackEngine {
         }
     }
 
+    // Four seconds covers the longest delay division at 60 BPM.
+    private val delayBuf = FloatArray(SampleBank.SAMPLE_RATE * 4)
+    private var delayPos = 0
+    private val colSumL = FloatArray(SampleBank.COLUMNS)
+    private val colSumR = FloatArray(SampleBank.COLUMNS)
+
     private fun mixLoop(at: AudioTrack) {
-        val blockFrames = 512
-        val outShorts = ShortArray(blockFrames * 2)
-        // 4-second delay line (mono, shared by both channels).
-        // 4 s covers the longest division (2 beats) even at 60 BPM.
-        val delayBuf = FloatArray(SampleBank.SAMPLE_RATE * 4)
-        var delayPos = 0
-        val colSumL = FloatArray(8)
-        val colSumR = FloatArray(8)
-
+        val outShorts = ShortArray(512 * 2)
         while (running) {
-            // Drain pending one-shots into the voice list.
-            while (true) {
-                val v = pending.poll() ?: break
-                voices.add(v)
-            }
+            renderBlock(outShorts)
+            at.write(outShorts, 0, outShorts.size)
+        }
+    }
 
-            // Advance the transport clock and fire step events.
-            // The clock ONLY advances while playing: pausing used to
-            // keep totalBeats running, so a bar boundary computed
-            // while paused was already in the past on resume, and
-            // imported loops kept looping out of phase with the bar.
-            if (isPlaying) {
-                totalBeats += blockFrames.toDouble() / SampleBank.SAMPLE_RATE * (bpm / 60.0)
-                // Fire any armed loops whose boundary this block crossed.
-                val due = pendingLoops.filter { it.value <= totalBeats + 1e-9 }.keys.toList()
-                for (pad in due) {
-                    pendingLoops.remove(pad)
-                    startLoopPad(pad, importedSampleFor(pad), userInitiated = true)
-                }
-                val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
-                if (step != lastStep) {
-                    val wrapped = lastStep == 15 && step == 0
-                    if (wrapped && sequenceStore.selected()?.loop == false) {
-                        // One-shot sequence: the bar finished, stop
-                        // the transport instead of looping it.
-                        lastStep = -1
-                        isPlaying = false
-                        onStepChanged?.invoke(-1)
-                        onTransportPositionChanged?.invoke(1, 1, 0f)
-                    } else {
+    @Synchronized
+    internal fun renderBlock(outShorts: ShortArray) {
+        val blockFrames = outShorts.size / 2
+        // Drain pending one-shots into the voice list.
+        while (true) {
+            val v = pending.removeFirstOrNull() ?: break
+            voices.add(v)
+        }
+
+        // Advance the transport clock and fire step events.
+        // The clock ONLY advances while playing: pausing used to
+        // keep totalBeats running, so a bar boundary computed
+        // while paused was already in the past on resume, and
+        // imported loops kept looping out of phase with the bar.
+        if (isPlaying) {
+            totalBeats += blockFrames.toDouble() / SampleBank.SAMPLE_RATE * (bpm / 60.0)
+            // Fire any armed loops whose boundary this block crossed.
+            val due = pendingLoops.filter { it.value <= totalBeats + 1e-9 }.keys.toList()
+            for (pad in due) {
+                pendingLoops.remove(pad)
+                startLoopPad(pad, importedSampleFor(pad), userInitiated = true)
+            }
+            val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
+            if (step != lastStep) {
+                val wrapped = lastStep == 15 && step == 0
+                if (wrapped && sequenceStore.selected()?.loop == false) {
+                    // One-shot sequence: the bar finished, stop
+                    // the transport instead of looping it.
+                    lastStep = -1
+                    isPlaying = false
+                    onStepChanged?.invoke(-1)
+                    onTransportPositionChanged?.invoke(1, 1, 0f)
+                } else {
                     lastStep = step
                     onStepChanged?.invoke(step)
                     // Circular beat counter (2026-11-02): the baseline
@@ -1138,12 +1204,14 @@ class PlaybackEngine {
                     val beatInBar = (totalBeats % 4).toInt() + 1
                     val progress = ((totalBeats % 4) / 4).toFloat()
                     onTransportPositionChanged?.invoke(bar, beatInBar, progress)
-                    val seqGain = sequenceStore.selected()?.gain ?: 1f
-                    for (trk in 0 until SampleBank.PAD_COUNT) {
-                        val cell = getStepCell(trk, step)
-                        if (cell.on) triggerStepSample(trk, 0.9f * seqGain, trk, cell)
+                    val sequence = sequenceStore.selected()
+                    if (sequence != null) {
+                        for (pad in 0 until SampleBank.PAD_COUNT) {
+                            val cell = sequence.cell(pad, step)
+                            if (cell.on) triggerStepSample(pad, 0.9f * sequence.gain, pad, cell)
+                        }
                     }
-                    for (loopPad in activeLoops.toList()) {
+                    for (loopPad in activeLoops) {
                         if (importedPads.containsKey(loopPad)) continue
                         for ((s, sampleIdx) in SampleBank.loopPattern(loopPad)) {
                             if (s == step) triggerSample(sampleIdx, 0.85f, loopPad)
@@ -1151,189 +1219,179 @@ class PlaybackEngine {
                     }
                     // Drain voices triggered by this step immediately.
                     while (true) {
-                        val v = pending.poll() ?: break
+                        val v = pending.removeFirstOrNull() ?: break
                         voices.add(v)
                     }
-                    }
-                }
-                // Offset / roll hits wait out their delay on the
-                // sample clock, frozen while paused.
-                val delayIter = delayedVoices.iterator()
-                while (delayIter.hasNext()) {
-                    val d = delayIter.next()
-                    d.framesLeft -= blockFrames
-                    if (d.framesLeft <= 0) {
-                        delayIter.remove()
-                        voices.add(Voice(d.sample, 0, d.volume, d.sourcePad, maxFrames = d.maxFrames))
-                    }
-                }
-                // SONG timeline: on every bar line, start/stop the
-                // clips covering the new bar.
-                if (songEnabled) {
-                    val barNow = (totalBeats / 4).toInt() + 1
-                    if (barNow != lastSongBar) {
-                        lastSongBar = barNow
-                        updateSongClips(barNow)
-                    }
                 }
             }
-            // Live re-render swap: if BPM, key, Detect, or any
-            // EDIT change re-rendered an imported loop that is
-            // already sounding, swap its voice to the new buffer
-            // HERE, in the mixer thread, at the transport-aligned
-            // position — not at the next trigger, and not at its
-            // old (wrong-tempo) position. Paused voices get the
-            // same swap; they stay frozen (transportLocked) until
-            // resume, so they resume at the new tempo in phase.
-            // One-shot voices are never swapped: a one-shot that
-            // already fired is an event, not a loop.
-            if (voiceSwapRequested) {
-                voiceSwapRequested = false
-                val swapped = mutableListOf<Voice>()
-                val swapIter = voices.iterator()
-                while (swapIter.hasNext()) {
-                    val v = swapIter.next()
-                    if (v.transportLocked && v.sourcePad in activeLoops) {
-                        val rendered = importedPads[v.sourcePad]?.rendered
-                        if (rendered != null && rendered.isNotEmpty() && rendered !== v.sample) {
-                            swapIter.remove()
-                            swapped.add(
-                                Voice(
-                                    rendered,
-                                    transportAlignedPos(rendered.size, v.sample, v.pos),
-                                    v.volume, v.sourcePad, transportLocked = true,
-                                )
+            // Offset / roll hits wait out their delay on the
+            // sample clock, frozen while paused.
+            val delayIter = delayedVoices.iterator()
+            while (delayIter.hasNext()) {
+                val d = delayIter.next()
+                d.framesLeft -= blockFrames
+                if (d.framesLeft <= 0) {
+                    delayIter.remove()
+                    voices.add(Voice(d.sample, 0, d.volume, d.sourcePad, maxFrames = d.maxFrames))
+                }
+            }
+            // SONG timeline: on every bar line, start/stop the
+            // clips covering the new bar.
+            if (songEnabled) {
+                val barNow = (totalBeats / 4).toInt() + 1
+                if (barNow != lastSongBar) {
+                    lastSongBar = barNow
+                    updateSongClips(barNow)
+                }
+            }
+        }
+        // Live re-render swap: if BPM, key, Detect, or any
+        // EDIT change re-rendered an imported loop that is
+        // already sounding, swap its voice to the new buffer
+        // HERE, in the mixer thread, at the transport-aligned
+        // position — not at the next trigger, and not at its
+        // old (wrong-tempo) position. Paused voices get the
+        // same swap; they stay frozen (transportLocked) until
+        // resume, so they resume at the new tempo in phase.
+        // One-shot voices are never swapped: a one-shot that
+        // already fired is an event, not a loop.
+        if (voiceSwapRequested) {
+            voiceSwapRequested = false
+            val swapped = mutableListOf<Voice>()
+            val swapIter = voices.iterator()
+            while (swapIter.hasNext()) {
+                val v = swapIter.next()
+                if (v.transportLocked && v.sourcePad in activeLoops) {
+                    val rendered = importedPads[v.sourcePad]?.rendered
+                    if (rendered != null && rendered.isNotEmpty() && rendered !== v.sample) {
+                        swapIter.remove()
+                        swapped.add(
+                            Voice(
+                                rendered,
+                                transportAlignedPos(rendered.size, v.sample, v.pos),
+                                v.volume, v.sourcePad, transportLocked = true,
                             )
-                        }
+                        )
                     }
                 }
-                voices.addAll(swapped)
             }
-            for (frame in 0 until blockFrames) {
-                // Sum voices per column, stereo: the per-column
-                // filter and the delay send both work on column
-                // sums, and a pad's pan (PadSample.pan, resolved
-                // here so a pan edit reaches a voice already
-                // sounding) splits its signal left/right first.
-                java.util.Arrays.fill(colSumL, 0f)
-                java.util.Arrays.fill(colSumR, 0f)
-                val iter = voices.iterator()
-                while (iter.hasNext()) {
-                    val v = iter.next()
-                    // Transport-locked (imported loop) voices freeze
-                    // while paused: they make no sound and do not
-                    // advance, so they resume exactly on the bar
-                    // instead of looping out of phase under a pause.
-                    // One-shot voices still play out while paused.
-                    if (!isPlaying && v.transportLocked) continue
-                    // Per-step Duration: cut the voice short.
-                    if (v.maxFrames > 0 && v.pos >= v.maxFrames) {
+            voices.addAll(swapped)
+        }
+        updateMixerGains()
+        for (frame in 0 until blockFrames) {
+            // Sum voices per column, stereo: the per-column
+            // filter and delay send work on column sums. Apply the
+            // current pad gain and pan to every voice.
+            java.util.Arrays.fill(colSumL, 0f)
+            java.util.Arrays.fill(colSumR, 0f)
+            val iter = voices.iterator()
+            while (iter.hasNext()) {
+                val v = iter.next()
+                // Transport-locked (imported loop) voices freeze
+                // while paused: they make no sound and do not
+                // advance, so they resume exactly on the bar
+                // instead of looping out of phase under a pause.
+                // One-shot voices still play out while paused.
+                if (!isPlaying && v.transportLocked) continue
+                // Per-step Duration: cut the voice short.
+                if (v.maxFrames > 0 && v.pos >= v.maxFrames) {
+                    iter.remove()
+                    continue
+                }
+                if (v.pos >= v.sample.size) {
+                    if (v.transportLocked && v.sample.isNotEmpty()) {
+                        v.pos = 0
+                    } else {
                         iter.remove()
                         continue
                     }
-                    if (v.pos >= v.sample.size) {
-                        // Imported loop voices loop until the pad is
-                        // toggled off; synth voices end at the buffer.
-                        if (v.sourcePad in activeLoops && importedPads.containsKey(v.sourcePad)) {
-                            v.pos = 0
-                        } else {
-                            iter.remove()
-                            continue
-                        }
-                    }
-                    val s = v.sample[v.pos] * v.volume
-                    val (panL, panR) = FxMath.panGains(
-                        importedPads[v.sourcePad]?.assignment?.pan ?: 0f,
-                    )
-                    val col = SampleBank.columnOf(v.sourcePad)
-                    colSumL[col] += s * panL
-                    colSumR[col] += s * panR
-                    v.pos++
                 }
-                // Per-column one-pole low-pass (Mixer "Eq Filter" tab),
-                // then the master sum; the delay eats a per-column
-                // send of the filtered signal (mono sum of the sides).
-                var dryL = 0f
-                var dryR = 0f
-                var delayInput = 0f
-                for (c in 0..7) {
-                    val cutoff = fxState.columnFilterCutoffHz[c]
-                    val (filteredL, filteredR) = if (cutoff <= 0f || cutoff >= 18000f) {
-                        colSumL[c] to colSumR[c]
-                    } else {
-                        val alpha = FxMath.onePoleAlpha(cutoff, SampleBank.SAMPLE_RATE)
-                        columnFilterYL[c] = FxMath.onePole(colSumL[c], columnFilterYL[c], alpha)
-                        columnFilterYR[c] = FxMath.onePole(colSumR[c], columnFilterYR[c], alpha)
-                        columnFilterYL[c] to columnFilterYR[c]
-                    }
-                    dryL += filteredL
-                    dryR += filteredR
-                    delayInput += (filteredL + filteredR) * 0.5f * fxState.columnSends[c]
-                }
-                dryL *= masterVolume
-                dryR *= masterVolume
-                // Master filter (XY pad X): one-pole low-pass on the mix.
-                val masterCutoff = fxState.masterFilterCutoffHz
-                if (masterCutoff > 0f && masterCutoff < 18000f) {
-                    val alpha = FxMath.onePoleAlpha(masterCutoff, SampleBank.SAMPLE_RATE)
-                    masterFilterYL = FxMath.onePole(dryL, masterFilterYL, alpha)
-                    masterFilterYR = FxMath.onePole(dryR, masterFilterYR, alpha)
-                    dryL = masterFilterYL
-                    dryR = masterFilterYR
-                }
-                // Beat repeat: the dry mix (mono) is always recorded
-                // into the ring; while active, the output stutters
-                // the slice frozen at enable time, on both sides.
-                val dryMono = (dryL + dryR) * 0.5f
-                repeatBuf[repeatWritePos] = dryMono
-                repeatWritePos = (repeatWritePos + 1) % repeatBuf.size
-                if (repeatActive) {
-                    val readPos = FxMath.repeatReadPos(
-                        repeatWritePos, repeatStartPos, repeatLenFrames, repeatBuf.size,
-                    )
-                    val repeated = repeatBuf[readPos]
-                    dryL = dryL * (1f - fxState.beatRepeatMix) + repeated * fxState.beatRepeatMix
-                    dryR = dryR * (1f - fxState.beatRepeatMix) + repeated * fxState.beatRepeatMix
-                }
-                // Tempo-synced feedback delay on the master mix.
-                if (fxState.delayEnabled) {
-                    val delaySamples = FxMath.divisionFrames(
-                        fxState.delayDivisionBeats, bpm, SampleBank.SAMPLE_RATE,
-                    ).coerceIn(1, delayBuf.size - 1)
-                    val delayed = delayBuf[delayPos]
-                    dryL += delayed * fxState.delayMix
-                    dryR += delayed * fxState.delayMix
-                    delayBuf[delayPos] =
-                        delayInput * masterVolume + delayed * fxState.delayFeedback
-                    delayPos = (delayPos + 1) % delaySamples
-                    // Keep delayPos within the active delay window.
-                    if (delayPos >= delaySamples) delayPos = 0
-                }
-                // Soft clip (tanh) instead of a hard clamp: several
-                // loops + one-shots summing past 1.0 used to square
-                // off into harsh distortion. tanh rounds the top off.
-                val clampedL = kotlin.math.tanh(dryL.toDouble()).toFloat()
-                val clampedR = kotlin.math.tanh(dryR.toDouble()).toFloat()
-                // Master Audio recording: capture exactly what the
-                // speakers get, mono. Capped at 5 minutes; the cap
-                // stops the capture.
-                if (masterRecording) {
-                    val mono = (clampedL + clampedR) * 0.5f
-                    synchronized(captureLock) {
-                        if (masterCapture.size < maxMasterFrames) {
-                            masterCapture.add(mono)
-                        } else {
-                            masterRecording = false
-                            masterCaptureFull = true
-                        }
-                    }
-                }
-                val shortL = (clampedL * 32767).toInt().toShort()
-                val shortR = (clampedR * 32767).toInt().toShort()
-                outShorts[frame * 2] = shortL
-                outShorts[frame * 2 + 1] = shortR
+                val s = v.sample[v.pos] * v.volume
+                val col = SampleBank.columnOf(v.sourcePad)
+                colSumL[col] += s * mixerGainL[v.sourcePad]
+                colSumR[col] += s * mixerGainR[v.sourcePad]
+                v.pos++
             }
-            at.write(outShorts, 0, outShorts.size)
+            // Per-column one-pole low-pass (Mixer "Eq Filter" tab),
+            // then the master sum; the delay eats a per-column
+            // send of the filtered signal (mono sum of the sides).
+            var dryL = 0f
+            var dryR = 0f
+            var delayInput = 0f
+            for (c in 0..7) {
+                val cutoff = fxState.columnFilterCutoffHz[c]
+                val (filteredL, filteredR) = if (cutoff <= 0f || cutoff >= 18000f) {
+                    colSumL[c] to colSumR[c]
+                } else {
+                    val alpha = FxMath.onePoleAlpha(cutoff, SampleBank.SAMPLE_RATE)
+                    columnFilterYL[c] = FxMath.onePole(colSumL[c], columnFilterYL[c], alpha)
+                    columnFilterYR[c] = FxMath.onePole(colSumR[c], columnFilterYR[c], alpha)
+                    columnFilterYL[c] to columnFilterYR[c]
+                }
+                dryL += filteredL
+                dryR += filteredR
+                delayInput += (filteredL + filteredR) * 0.5f * fxState.columnSends[c]
+            }
+            dryL *= masterVolume
+            dryR *= masterVolume
+            // Master filter (XY pad X): one-pole low-pass on the mix.
+            val masterCutoff = fxState.masterFilterCutoffHz
+            if (masterCutoff > 0f && masterCutoff < 18000f) {
+                val alpha = FxMath.onePoleAlpha(masterCutoff, SampleBank.SAMPLE_RATE)
+                masterFilterYL = FxMath.onePole(dryL, masterFilterYL, alpha)
+                masterFilterYR = FxMath.onePole(dryR, masterFilterYR, alpha)
+                dryL = masterFilterYL
+                dryR = masterFilterYR
+            }
+            // Beat repeat: the dry mix (mono) is always recorded
+            // into the ring; while active, the output stutters
+            // the slice frozen at enable time, on both sides.
+            val dryMono = (dryL + dryR) * 0.5f
+            repeatBuf[repeatWritePos] = dryMono
+            repeatWritePos = (repeatWritePos + 1) % repeatBuf.size
+            if (repeatActive) {
+                val readPos = FxMath.repeatReadPos(
+                    repeatWritePos, repeatStartPos, repeatLenFrames, repeatBuf.size,
+                )
+                val repeated = repeatBuf[readPos]
+                dryL = dryL * (1f - fxState.beatRepeatMix) + repeated * fxState.beatRepeatMix
+                dryR = dryR * (1f - fxState.beatRepeatMix) + repeated * fxState.beatRepeatMix
+            }
+            // Tempo-synced feedback delay on the master mix.
+            if (fxState.delayEnabled) {
+                val delaySamples = FxMath.divisionFrames(
+                    fxState.delayDivisionBeats, bpm, SampleBank.SAMPLE_RATE,
+                ).coerceIn(1, delayBuf.size - 1)
+                val delayed = delayBuf[delayPos]
+                dryL += delayed * fxState.delayMix
+                dryR += delayed * fxState.delayMix
+                delayBuf[delayPos] =
+                    delayInput * masterVolume + delayed * fxState.delayFeedback
+                delayPos = (delayPos + 1) % delaySamples
+                // Keep delayPos within the active delay window.
+                if (delayPos >= delaySamples) delayPos = 0
+            }
+            // Soft clip (tanh) instead of a hard clamp: several
+            // loops + one-shots summing past 1.0 used to square
+            // off into harsh distortion. tanh rounds the top off.
+            val clampedL = kotlin.math.tanh(dryL.toDouble()).toFloat()
+            val clampedR = kotlin.math.tanh(dryR.toDouble()).toFloat()
+            // Master Audio recording: capture exactly what the
+            // speakers get, mono. Capped at 5 minutes; the cap
+            // stops the capture.
+            if (masterRecording) {
+                val mono = (clampedL + clampedR) * 0.5f
+                val capture = checkNotNull(masterCapture)
+                capture[masterFrames++] = (mono * 32767).toInt().toShort()
+                if (masterFrames == capture.size) {
+                    masterRecording = false
+                    masterCaptureFull = true
+                }
+            }
+            val shortL = (clampedL * 32767).toInt().toShort()
+            val shortR = (clampedR * 32767).toInt().toShort()
+            outShorts[frame * 2] = shortL
+            outShorts[frame * 2 + 1] = shortR
         }
     }
 }

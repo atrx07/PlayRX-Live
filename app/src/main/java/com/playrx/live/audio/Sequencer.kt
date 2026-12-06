@@ -167,11 +167,14 @@ class SequenceStore {
         create("Seq 1")
     }
 
+    @Synchronized
     fun list(): List<Sequence> = sequences.toList()
 
+    @Synchronized
     fun selected(): Sequence? =
         sequences.firstOrNull { it.id == selectedId } ?: sequences.firstOrNull()
 
+    @Synchronized
     fun create(name: String? = null): Sequence {
         val n = nextNumber++
         val seq = Sequence(id = "seq-$n", name = name ?: "Seq $n")
@@ -183,6 +186,7 @@ class SequenceStore {
     /** Delete by id. Refuses when it is the last sequence; the
      * caller keeps at least one sequence, like Remixlive keeps at
      * least one sequence in the list. Returns false if refused. */
+    @Synchronized
     fun delete(id: String): Boolean {
         if (sequences.size <= 1) return false
         val removed = sequences.removeAll { it.id == id }
@@ -190,12 +194,14 @@ class SequenceStore {
         return removed
     }
 
+    @Synchronized
     fun select(id: String): Boolean {
         if (sequences.none { it.id == id }) return false
         selectedId = id
         return true
     }
 
+    @Synchronized
     fun rename(id: String, name: String): Boolean {
         val idx = sequences.indexOfFirst { it.id == id }
         if (idx < 0 || name.isBlank()) return false
@@ -203,6 +209,7 @@ class SequenceStore {
         return true
     }
 
+    @Synchronized
     fun updateSelected(transform: (Sequence) -> Sequence): Boolean {
         val cur = selected() ?: return false
         val idx = sequences.indexOfFirst { it.id == cur.id }
@@ -214,6 +221,7 @@ class SequenceStore {
     /** Quantize a live tap to the nearest 16th step at [totalBeats]
      * and turn that cell on (keeping its existing parameters if it
      * is already on). Returns the step, or -1 for an invalid pad. */
+    @Synchronized
     fun recordTap(pad: Int, totalBeats: Double): Int {
         if (pad !in 0 until SampleBank.PAD_COUNT) return -1
         val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
@@ -227,6 +235,7 @@ class SequenceStore {
     /** Record a scale-keyboard note: like [recordTap], but the
      * step's pitch is the note's offset from middle C, so the
      * melody replays through the sequencer's pitch parameter. */
+    @Synchronized
     fun recordNoteStep(pad: Int, totalBeats: Double, pitchSemitones: Int): Int {
         if (pad !in 0 until SampleBank.PAD_COUNT) return -1
         val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
@@ -239,7 +248,7 @@ class SequenceStore {
     }
 
     fun toJson(): String =
-        "[" + sequences.joinToString(",") { it.toJson() } + "]"
+        "[" + list().joinToString(",") { it.toJson() } + "]"
 
     fun loadJson(json: String): Boolean {
         // Split top-level sequence objects by brace depth.
@@ -262,10 +271,12 @@ class SequenceStore {
             }
         }
         if (parsed.isEmpty()) return false
-        sequences.clear()
-        sequences.addAll(parsed)
-        nextNumber = (parsed.mapNotNull { it.id.removePrefix("seq-").toIntOrNull() }.maxOrNull() ?: 0) + 1
-        selectedId = sequences.firstOrNull()?.id
+        synchronized(this) {
+            sequences.clear()
+            sequences.addAll(parsed)
+            nextNumber = (parsed.mapNotNull { it.id.removePrefix("seq-").toIntOrNull() }.maxOrNull() ?: 0) + 1
+            selectedId = sequences.firstOrNull()?.id
+        }
         return true
     }
 }

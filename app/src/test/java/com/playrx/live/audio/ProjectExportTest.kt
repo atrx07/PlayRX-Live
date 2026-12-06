@@ -5,10 +5,98 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class ProjectExportTest {
+
+    @get:Rule
+    val files = TemporaryFolder()
+
+    private fun project(name: String) = ProjectData(
+        name = name,
+        bpm = 120f,
+        projectKeyMidi = 0,
+        masterVolume = 0.8f,
+        defaultQuantizeBeats = 4f,
+        defaultSnapToTempo = true,
+        sequencesJson = "[]",
+        songJson = SongTimeline().toJson(),
+        assignmentsJson = "[]",
+    )
+
+    @Test
+    fun projectSaveReusesFreeNumbersWithoutReplacingExistingSets() {
+        val dir = files.newFolder()
+        assertEquals("Project 1", ProjectStore.save(dir, "", ::project))
+        assertEquals("Project 2", ProjectStore.save(dir, "", ::project))
+        assertEquals("Project 3", ProjectStore.save(dir, "", ::project))
+        val original = File(dir, "Project 3.json").readText()
+        assertTrue(File(dir, "Project 2.json").delete())
+
+        assertEquals("Project 2", ProjectStore.save(dir, "", ::project))
+        assertEquals("Project 3 (2)", ProjectStore.save(dir, "Project 3", ::project))
+        assertEquals(original, File(dir, "Project 3.json").readText())
+
+        assertNull(ProjectStore.save(dir, "Failed") { error("Could not serialize project") })
+        assertEquals(4, dir.listFiles()!!.size)
+        assertEquals("Project 3 (2)", ProjectFile.fromJson(File(dir, "Project 3 (2).json").readText())?.name)
+    }
+
+    @Test
+    fun projectLoadReplacesPadAssignmentsAndFallsBackForMissingSamples() {
+        val engine = PlaybackEngine()
+        val raw = FloatArray(4096) { 0.3f }
+        fun info(id: String) = SampleInfo(id, id, "$id.wav", 44100, 1, raw.size, 120f, 0, SampleCategory.DRUM)
+        fun assignment(pad: Int, id: String) = PadSample(pad, id, PlayMode.ONE_SHOT)
+
+        engine.assignImportedSample(0, raw, assignment(0, "previous"), info("previous"))
+        engine.assignImportedSample(1, raw, assignment(1, "previous"), info("previous"))
+        engine.triggerOneShot(0)
+        val assignments = listOf(assignment(1, "missing"), assignment(2, "saved"))
+            .joinToString(prefix = "[", postfix = "]") {
+                ProjectFile.padAssignmentToJson(it.pad, it.sampleId, it)
+            }
+        val loaded = project("Next set").copy(bpm = 135f, assignmentsJson = assignments)
+        assertFalse(engine.loadProject(loaded.copy(sequencesJson = "[{}]")) { null })
+        assertEquals(setOf(0, 1), engine.importedPadIds())
+
+        assertTrue(engine.loadProject(loaded) { id ->
+            if (id == "saved") raw to info(id) else null
+        })
+        assertEquals(setOf(2), engine.importedPadIds())
+        assertEquals("saved", engine.importedSampleName(2))
+        assertEquals(135f, engine.bpm, 0f)
+        val output = ShortArray(1024)
+        engine.renderBlock(output)
+        assertTrue(output.all { it == 0.toShort() })
+    }
+
+    @Test
+    fun masterTakeSurvivesFailedExportAndSameSecondExportsHaveUniqueNames() {
+        val engine = PlaybackEngine()
+        engine.setRecordMode(RecordMode.MASTER)
+        engine.triggerOneShot(0)
+        repeat(9) { engine.renderBlock(ShortArray(1024)) }
+        val capture = checkNotNull(engine.finishMasterRecording())
+        assertEquals(9 * 512, capture.frames)
+        assertTrue(capture.samples.take(capture.frames).any { it != 0.toShort() })
+
+        val dir = files.newFolder()
+        val name = "master-20261206-120000"
+        assertNull(WavWriter.saveMasterRecording(File(dir, "missing"), name, capture))
+        assertFalse(engine.masterRecording)
+        val retry = checkNotNull(engine.finishMasterRecording())
+        val first = checkNotNull(WavWriter.saveMasterRecording(dir, name, retry))
+        engine.setRecordMode(RecordMode.DRUMS)
+        assertTrue(engine.isRecording)
+        val second = checkNotNull(WavWriter.saveMasterRecording(dir, name, retry))
+        assertTrue(first != second)
+        assertEquals(capture.frames, WavWriter.readInfo(first)?.frames)
+        assertEquals(capture.frames, WavWriter.readInfo(second)?.frames)
+    }
 
     @Test
     fun recordMode_songCapturesLoopTapsAsClips() {

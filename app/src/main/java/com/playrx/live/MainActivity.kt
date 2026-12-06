@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,7 +24,6 @@ import com.playrx.live.audio.RecordMode
 import com.playrx.live.audio.SampleBank
 import com.playrx.live.audio.SampleInfo
 import com.playrx.live.audio.SampleStore
-import com.playrx.live.audio.SongTimeline
 import com.playrx.live.audio.WavWriter
 import java.io.File
 import java.text.SimpleDateFormat
@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
     private var recordings by mutableStateOf(listOf<String>())
     private var projectMessage by mutableStateOf<String?>(null)
     private var recordMode by mutableStateOf("OFF")
+    private var masterExportInProgress = false
     private var delayDivisionBeats by mutableStateOf(0.75f)
     private var delayMix by mutableStateOf(0.25f)
     private var delayFeedback by mutableStateOf(0.35f)
@@ -179,6 +180,95 @@ class MainActivity : ComponentActivity() {
             songJson = engine.songTimeline.toJson(),
             assignmentsJson = assignments,
         )
+    }
+
+    private fun loadProject(name: String) {
+        val data = runCatching {
+            val json = ProjectStore.load(this, name) ?: return@runCatching null
+            val project = ProjectFile.fromJson(json) ?: return@runCatching null
+            val samples = sampleList.associateBy { it.id }
+            val loaded = engine.loadProject(project) resolve@{ sampleId ->
+                val info = samples[sampleId] ?: return@resolve null
+                SampleStore.decodeStored(this, info)?.let { it.frames to info }
+            }
+            project.takeIf { loaded }
+        }.getOrNull()
+        if (data == null) {
+            projectMessage = "Could not open $name"
+            return
+        }
+
+        resetTransportUi()
+        bpm = data.bpm
+        projectKeyMidi = engine.projectKeyMidi ?: 0
+        masterVolume = data.masterVolume
+        defaultQuantizeBeats = data.defaultQuantizeBeats
+        defaultSnapToTempo = data.defaultSnapToTempo
+        selectedStep = -1
+        selectedClipId = null
+        sampleTempoDetectResult = null
+        sampleVersion++
+        songVersion++
+        patternVersion++
+        projectMessage = "Loaded $name"
+        showProjects = false
+    }
+
+    private fun resetTransportUi() {
+        isPlaying = false
+        activeLoops = emptySet()
+        armedLoops = emptySet()
+        transportBar = 1
+        transportBeat = 1
+        barProgress = 0f
+        currentStep = -1
+    }
+
+    private fun applyRecordMode(mode: RecordMode) {
+        engine.setRecordMode(mode)
+        isRecording = engine.isRecording
+        recordMode = mode.name
+    }
+
+    private fun changeRecordMode(mode: RecordMode) {
+        if (masterExportInProgress || mode == engine.recordMode) return
+        if (engine.recordMode != RecordMode.MASTER) {
+            applyRecordMode(mode)
+            return
+        }
+
+        val recording = engine.finishMasterRecording()
+        if (recording == null) {
+            applyRecordMode(mode)
+            projectMessage = "Recording too short to save"
+            return
+        }
+
+        // Keep the capture available until the background file write succeeds.
+        masterExportInProgress = true
+        val context = applicationContext
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        Thread({
+            val file = try {
+                WavWriter.saveMasterRecording(ProjectStore.recordingsDir(context), "master-$stamp", recording)
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                masterExportInProgress = false
+                if (!isDestroyed) {
+                    if (file != null) {
+                        applyRecordMode(mode)
+                        projectMessage = "Saved ${file.name}"
+                        refreshProjectLists()
+                    } else {
+                        val message = "Could not save the recording. Switch recording modes again to retry."
+                        projectMessage = message
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }, "playrx-wav-export").start()
     }
 
     private fun currentState(): PlayRxState {
@@ -316,13 +406,7 @@ class MainActivity : ComponentActivity() {
         },
         onStop = {
             engine.stopAll()
-            isPlaying = false
-            activeLoops = emptySet()
-            armedLoops = emptySet()
-            transportBar = 1
-            transportBeat = 1
-            barProgress = 0f
-            currentStep = -1
+            resetTransportUi()
         },
         onConnectMidi = {
             val devices = midiEngine.listDevices()
@@ -334,8 +418,7 @@ class MainActivity : ComponentActivity() {
         },
         onBpmChange = {
             bpm = it
-            engine.bpm = it
-            engine.refreshImportedSamples()
+            engine.setTempo(it)
         },
         onVolumeChange = {
             masterVolume = it
@@ -647,9 +730,7 @@ class MainActivity : ComponentActivity() {
         onRecordingToggle = {
             // The ● Rec button in SEQ mirrors DRUMS mode in the Rec dropdown.
             val next = if (engine.recordMode == RecordMode.DRUMS) RecordMode.OFF else RecordMode.DRUMS
-            engine.setRecordMode(next)
-            isRecording = engine.isRecording
-            recordMode = next.name
+            changeRecordMode(next)
         },
         onProjectsToggle = {
             showProjects = !showProjects
@@ -657,60 +738,14 @@ class MainActivity : ComponentActivity() {
         },
         onNewProjectName = { newProjectName = it },
         onProjectSave = {
-            val name = ProjectStore.sanitizeName(
-                newProjectName.ifBlank { "Project ${projects.size + 1}" },
-            )
-            val ok = ProjectStore.save(this, name, ProjectFile.toJson(buildProjectData(name)))
-            projectMessage = if (ok) "Saved $name" else "Could not save $name"
-            if (ok) {
+            val name = ProjectStore.save(this, newProjectName, ::buildProjectData)
+            projectMessage = if (name != null) "Saved $name" else "Could not save project"
+            if (name != null) {
                 newProjectName = ""
                 refreshProjectLists()
             }
         },
-        onProjectLoad = { name ->
-            val data = ProjectStore.load(this, name)?.let { ProjectFile.fromJson(it) }
-            if (data == null) {
-                projectMessage = "Could not open $name"
-            } else {
-                // A loaded project starts from bar 1.
-                engine.stopAll()
-                isPlaying = false
-                activeLoops = emptySet()
-                armedLoops = emptySet()
-                transportBar = 1
-                transportBeat = 1
-                barProgress = 0f
-                currentStep = -1
-                bpm = data.bpm
-                engine.bpm = data.bpm
-                projectKeyMidi = data.projectKeyMidi
-                engine.setProjectKey(data.projectKeyMidi)
-                masterVolume = data.masterVolume
-                engine.masterVolume = data.masterVolume
-                defaultQuantizeBeats = data.defaultQuantizeBeats
-                defaultSnapToTempo = data.defaultSnapToTempo
-                engine.sequenceStore.loadJson(data.sequencesJson)
-                SongTimeline.fromJson(data.songJson)?.let { engine.songTimeline.loadFrom(it) }
-                selectedClipId = null
-                // Re-assign samples by id; a sample deleted since the
-                // save loads back to the built-in synth, never an error.
-                for (obj in ProjectFile.splitAssignmentObjects(data.assignmentsJson)) {
-                    val parsed = ProjectFile.padAssignmentFromJson(obj) ?: continue
-                    val (pad, sampleId, assignment) = parsed
-                    val info = sampleList.firstOrNull { it.id == sampleId } ?: continue
-                    val decoded = SampleStore.decodeStored(this, info) ?: continue
-                    val targetInfo = info.copy(
-                        category = SampleStore.categoryForColumn(SampleBank.columnOf(pad)),
-                    )
-                    engine.assignImportedSample(pad, decoded.frames, assignment, targetInfo)
-                }
-                sampleVersion++
-                songVersion++
-                patternVersion++
-                projectMessage = "Loaded $name"
-                showProjects = false
-            }
-        },
+        onProjectLoad = ::loadProject,
         onProjectDelete = { name ->
             if (ProjectStore.delete(this, name)) {
                 projectMessage = "Deleted $name"
@@ -720,26 +755,7 @@ class MainActivity : ComponentActivity() {
             }
         },
         onRecordMode = { mode ->
-            val parsed = runCatching { RecordMode.valueOf(mode) }.getOrNull() ?: RecordMode.OFF
-            // Leaving MASTER saves the WAV first.
-            if (engine.recordMode == RecordMode.MASTER && parsed != RecordMode.MASTER) {
-                val samples = engine.finishMasterRecording()
-                if (samples != null) {
-                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                    val file = File(ProjectStore.recordingsDir(this), "master-$stamp.wav")
-                    projectMessage = if (WavWriter.writeWav(file, samples, SampleBank.SAMPLE_RATE, 1)) {
-                        "Saved ${file.name}"
-                    } else {
-                        "Could not save the recording"
-                    }
-                } else {
-                    projectMessage = "Recording too short — nothing saved"
-                }
-                refreshProjectLists()
-            }
-            engine.setRecordMode(parsed)
-            isRecording = engine.isRecording
-            recordMode = parsed.name
+            changeRecordMode(runCatching { RecordMode.valueOf(mode) }.getOrNull() ?: RecordMode.OFF)
         },
         onRecordingShare = { fileName ->
             val file = File(ProjectStore.recordingsDir(this), fileName)
@@ -864,7 +880,7 @@ class MainActivity : ComponentActivity() {
         engine = PlaybackEngine()
         engine.setProjectKey(projectKeyMidi)
         sampleList = SampleStore.loadManifest(this)
-        engine.bpm = bpm
+        engine.setTempo(bpm)
         engine.masterVolume = masterVolume
         engine.onStepChanged = { step ->
             mainHandler.post { currentStep = step }

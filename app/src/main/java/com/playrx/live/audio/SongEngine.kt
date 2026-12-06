@@ -44,15 +44,18 @@ data class SongClip(
 
 class SongTimeline(
     /** Total bars in the arrangement. */
-    var lengthBars: Int = 16,
+    @Volatile var lengthBars: Int = 16,
 ) {
     private val clips = mutableListOf<SongClip>()
     private var nextNumber = 1
 
+    @Synchronized
     fun list(): List<SongClip> = clips.sortedWith(compareBy({ it.track }, { it.startBar }))
 
+    @Synchronized
     fun clipsAtBar(bar: Int): List<SongClip> = clips.filter { it.covers(bar) }
 
+    @Synchronized
     fun clipAt(track: Int, bar: Int): SongClip? =
         clips.firstOrNull { it.track == track && it.covers(bar) }
 
@@ -61,6 +64,7 @@ class SongTimeline(
      * overlap — Remixlive cuts the old clip instead; here placing
      * on an occupied cell is refused and the UI selects the old
      * clip, which is the honest, non-destructive read). */
+    @Synchronized
     fun addClip(track: Int, startBar: Int, lengthBars: Int, pad: Int, name: String): SongClip? {
         if (track !in 0 until SampleBank.COLUMNS) return null
         if (startBar < 1 || startBar > this.lengthBars) return null
@@ -74,8 +78,10 @@ class SongTimeline(
         return clip
     }
 
+    @Synchronized
     fun removeClip(id: String): Boolean = clips.removeAll { it.id == id }
 
+    @Synchronized
     fun moveClip(id: String, newTrack: Int, newStartBar: Int): Boolean {
         val clip = clips.firstOrNull { it.id == id } ?: return false
         if (newTrack !in 0 until SampleBank.COLUMNS) return false
@@ -87,6 +93,7 @@ class SongTimeline(
         return true
     }
 
+    @Synchronized
     fun resizeClip(id: String, newLengthBars: Int): Boolean {
         val clip = clips.firstOrNull { it.id == id } ?: return false
         val len = newLengthBars.coerceIn(1, lengthBars - clip.startBar + 1)
@@ -98,6 +105,7 @@ class SongTimeline(
     }
 
     /** Duplicate a clip to another bar on the same track. */
+    @Synchronized
     fun duplicateClip(id: String, newStartBar: Int): SongClip? {
         val clip = clips.firstOrNull { it.id == id } ?: return null
         return addClip(clip.track, newStartBar, clip.lengthBars, clip.pad, clip.name)
@@ -106,6 +114,7 @@ class SongTimeline(
     /** Cut a clip at [bar] (must be strictly inside it): the left
      * part keeps the id, the right part is a new clip. Returns the
      * new clip, or null when the cut is not inside the clip. */
+    @Synchronized
     fun splitClip(id: String, bar: Int): SongClip? {
         val clip = clips.firstOrNull { it.id == id } ?: return null
         if (bar <= clip.startBar || bar > clip.endBar) return null
@@ -118,16 +127,21 @@ class SongTimeline(
 
     /** Replace this timeline's contents with [other]'s (project load). */
     fun loadFrom(other: SongTimeline) {
-        lengthBars = other.lengthBars
-        clips.clear()
-        clips.addAll(other.list())
-        nextNumber = (clips.mapNotNull { it.id.removePrefix("clip-").toIntOrNull() }.maxOrNull() ?: 0) + 1
+        val newClips = other.list()
+        synchronized(this) {
+            lengthBars = other.lengthBars
+            clips.clear()
+            clips.addAll(newClips)
+            nextNumber = (clips.mapNotNull { it.id.removePrefix("clip-").toIntOrNull() }.maxOrNull() ?: 0) + 1
+        }
     }
 
+    @Synchronized
     fun clear() {
         clips.clear()
     }
 
+    @Synchronized
     fun toJson(): String {
         val sb = StringBuilder()
         sb.append("{\"lengthBars\":").append(lengthBars).append(",\"clips\":[")
