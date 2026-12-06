@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
@@ -112,12 +113,16 @@ class MainActivity : ComponentActivity() {
     private var currentStep by mutableStateOf(-1)
     private var activeLoops by mutableStateOf(setOf<Int>())
     private var armedLoops by mutableStateOf(setOf<Int>())
+    private var heldGatePads by mutableStateOf(setOf<Int>())
     private var selectedPad by mutableStateOf(0)
     private var editPattern by mutableStateOf(false)
     private var patternVersion by mutableStateOf(0)
     private var mixerVersion by mutableStateOf(0)
     private var selectedTab by mutableStateOf("LOOP")
-    private var selectedPanel by mutableStateOf("MIXER")
+    private var selectedPanel by mutableStateOf<String?>(null)
+    private var loopBank by mutableStateOf(0)
+    private var drumBank by mutableStateOf(0)
+    private var drumKeys by mutableStateOf(false)
     private var projectKeyMidi by mutableStateOf(0)
     private var sampleList by mutableStateOf(listOf<SampleInfo>())
     private var sampleImportError by mutableStateOf<String?>(null)
@@ -142,7 +147,8 @@ class MainActivity : ComponentActivity() {
     private var recordings by mutableStateOf(listOf<String>())
     private var projectMessage by mutableStateOf<String?>(null)
     private var recordMode by mutableStateOf("OFF")
-    private var masterExportInProgress = false
+    private var masterExportInProgress by mutableStateOf(false)
+    private var masterCaptureFull by mutableStateOf(false)
     private var delayDivisionBeats by mutableStateOf(0.75f)
     private var delayMix by mutableStateOf(0.25f)
     private var delayFeedback by mutableStateOf(0.35f)
@@ -218,6 +224,7 @@ class MainActivity : ComponentActivity() {
         isPlaying = false
         activeLoops = emptySet()
         armedLoops = emptySet()
+        heldGatePads = emptySet()
         transportBar = 1
         transportBeat = 1
         barProgress = 0f
@@ -226,6 +233,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyRecordMode(mode: RecordMode) {
         engine.setRecordMode(mode)
+        masterCaptureFull = engine.masterCaptureFull
         isRecording = engine.isRecording
         recordMode = mode.name
     }
@@ -331,15 +339,23 @@ class MainActivity : ComponentActivity() {
             newProjectName = newProjectName,
             recordMode = recordMode,
             masterRecording = engine.masterRecording,
-            masterCaptureFull = engine.masterCaptureFull,
+            masterCaptureFull = masterCaptureFull,
+            masterExportInProgress = masterExportInProgress,
             recordings = recordings,
             projectMessage = projectMessage,
             activeLoops = activeLoops,
             armedLoops = armedLoops,
+            heldGatePads = heldGatePads,
+            padSampleNames = engine.importedPadIds().mapNotNull { pad ->
+                engine.importedSampleName(pad)?.let { pad to it }
+            }.toMap(),
             selectedPad = selectedPad,
             editPattern = editPattern,
             selectedTab = selectedTab,
             selectedPanel = selectedPanel,
+            loopBank = loopBank,
+            drumBank = drumBank,
+            drumKeys = drumKeys,
             projectKeyMidi = projectKeyMidi,
             samples = sampleList.map { it.name },
             selectedPadSampleName = engine.importedSampleName(selectedPad),
@@ -468,10 +484,22 @@ class MainActivity : ComponentActivity() {
         },
         onEditToggle = { editPattern = !editPattern },
         onTabSelect = {
-            selectedTab = it
-            engine.setSongEnabled(it == "SONG")
+            showProjects = false
+            showProjectSettings = false
+            if (selectedTab != it) {
+                selectedTab = it
+                selectedPanel = null
+                editPattern = false
+                engine.setSongEnabled(it == "SONG")
+            }
         },
-        onPanelSelect = { selectedPanel = it },
+        onPanelSelect = { panel ->
+            selectedPanel = panel
+            editPattern = panel == "EDIT"
+        },
+        onLoopBankSelect = { loopBank = it },
+        onDrumBankSelect = { drumBank = it },
+        onDrumKeysChange = { drumKeys = it },
         onProjectKeyChange = { key ->
             projectKeyMidi = key
             engine.setProjectKey(key)
@@ -638,11 +666,21 @@ class MainActivity : ComponentActivity() {
             pendingReplacePad = selectedPad
             importPicker.launch("audio/*")
         },
-        onPadPress = { pad -> engine.pressGatePad(pad) },
-        onPadRelease = { pad -> engine.releaseGatePad(pad) },
+        onPadPress = { pad ->
+            selectedPad = pad
+            engine.pressGatePad(pad)
+            heldGatePads = engine.activeGatePads()
+        },
+        onPadRelease = { pad ->
+            engine.releaseGatePad(pad)
+            heldGatePads = engine.activeGatePads()
+        },
         onSamplesSearch = { samplesSearch = it },
         onSamplesCategory = { samplesCategory = it },
-        onProjectSettingsToggle = { showProjectSettings = !showProjectSettings },
+        onProjectSettingsToggle = {
+            showProjects = false
+            showProjectSettings = !showProjectSettings
+        },
         onDeleteSample = { name ->
             val info = sampleList.firstOrNull { it.name == name }
             if (info != null) {
@@ -733,6 +771,7 @@ class MainActivity : ComponentActivity() {
             changeRecordMode(next)
         },
         onProjectsToggle = {
+            showProjectSettings = false
             showProjects = !showProjects
             if (showProjects) refreshProjectLists()
         },
@@ -896,8 +935,12 @@ class MainActivity : ComponentActivity() {
             mainHandler.post {
                 activeLoops = loops
                 armedLoops = engine.armedLoopPads()
+                heldGatePads = engine.activeGatePads()
                 isPlaying = engine.isPlaying
             }
+        }
+        engine.onMasterCaptureLimitReached = {
+            mainHandler.post { masterCaptureFull = engine.masterCaptureFull }
         }
         engine.start()
 
@@ -920,6 +963,16 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            BackHandler(showProjects || showProjectSettings || selectedPanel != null) {
+                when {
+                    showProjects -> showProjects = false
+                    showProjectSettings -> showProjectSettings = false
+                    else -> {
+                        selectedPanel = null
+                        editPattern = false
+                    }
+                }
+            }
             val isLandscape =
                 LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
             PlayRxScreen(state = currentState(), actions = actions(), isLandscape = isLandscape)

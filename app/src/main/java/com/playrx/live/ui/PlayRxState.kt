@@ -45,12 +45,11 @@ data class PlayRxState(
     val selectedPad: Int = 0,
     val editPattern: Boolean = false,
     val selectedTab: String = "LOOP",
-    /** Lower panel switched by the right-edge icons in Remixlive's
-     * structure: EDIT, MIXER, FX, or SAMPLES. This is NOT a top tab
-     * and NOT part of LOOP's side column — it is a switchable panel
-     * below the main view (see docs/UI-STRUCTURE.md, from the
-     * 2026-10-31 Tutorial Tour watch-through). */
-    val selectedPanel: String = "MIXER",
+    /** Open tool panel, or null to give the performance surface the full workspace. */
+    val selectedPanel: String? = null,
+    val loopBank: Int = 0,
+    val drumBank: Int = 0,
+    val drumKeys: Boolean = false,
     val padVolumes: List<Float> = List(SampleBank.PAD_COUNT) { 1f },
     val padMuted: List<Boolean> = List(SampleBank.PAD_COUNT) { false },
     val padSolo: List<Boolean> = List(SampleBank.PAD_COUNT) { false },
@@ -94,6 +93,8 @@ data class PlayRxState(
     val samplePeaks: List<Float> = emptyList(),
     /** Pads whose assigned sample plays in GATE mode (hold to play). */
     val gatePads: Set<Int> = emptySet(),
+    val heldGatePads: Set<Int> = emptySet(),
+    val padSampleNames: Map<Int, String> = emptyMap(),
     // ---- SAMPLES collection (2026-11-08) ----
     val samplesSearch: String = "",
     /** "All" or a SampleCategory name. */
@@ -138,6 +139,7 @@ data class PlayRxState(
     val recordMode: String = "OFF",
     val masterRecording: Boolean = false,
     val masterCaptureFull: Boolean = false,
+    val masterExportInProgress: Boolean = false,
     /** WAV files in filesDir/recordings, newest first. */
     val recordings: List<String> = emptyList(),
     val projectMessage: String? = null,
@@ -165,7 +167,10 @@ data class PlayRxActions(
     val onXy: (Float, Float) -> Unit = { _, _ -> },
     val onEditToggle: () -> Unit = {},
     val onTabSelect: (String) -> Unit = {},
-    val onPanelSelect: (String) -> Unit = {},
+    val onPanelSelect: (String?) -> Unit = {},
+    val onLoopBankSelect: (Int) -> Unit = {},
+    val onDrumBankSelect: (Int) -> Unit = {},
+    val onDrumKeysChange: (Boolean) -> Unit = {},
     val onPadVolume: (Int, Float) -> Unit = { _, _ -> },
     val onPadMuteToggle: (Int) -> Unit = {},
     val onPadSoloToggle: (Int) -> Unit = {},

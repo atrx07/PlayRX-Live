@@ -4,29 +4,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -50,8 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -65,53 +55,14 @@ import com.playrx.live.audio.SampleBank
 import com.playrx.live.audio.ScaleKeyboard
 import kotlin.math.ln
 
-/**
- * The PlayRX screen as standalone composables, driven only by
- * [PlayRxState] + [PlayRxActions]. This is the exact UI MainActivity
- * used to own; moving it here lets Paparazzi render it on the JVM
- * with no Activity, engine, or MIDI device, and lets the app and the
- * screenshot tests share one implementation (no drift between them).
- *
- * Layout (Tutorial Tour restructure, 2026-10-31 — see
- * docs/UI-STRUCTURE.md) + full dark UI (2026-11-01, from the
- * Tutorial Tour look and the user's dark spec):
- * - Dark overall: near-black background, dark panels, light text.
- * - Pads, the Remixlive read: UNSELECTED = pale column colour
- *   (solid colour at ~22% alpha over the dark background) with a
- *   DIM outline (same colour at ~45% alpha, 1dp). PLAYING =
- *   FILLED solid column colour. PLAYING + SELECTED = filled
- *   solid colour + DARK outline (black, 3dp) — that dark outline
- *   is what marks the selected playing pad when a side panel
- *   (EDIT / MIXER / FX / SAMPLES) is open. Selected but not
- *   playing = pale fill + STRONG column-colour outline (2dp),
- *   so selection is visible without pretending it is playing.
- * - Top tabs only: LOOP, SEQ, DRUM, SONG. Edit and Mixer are NOT
- *   top tabs and NOT a side column inside LOOP.
- * - Below / beside the main view, a switchable panel, chosen by
- *   the EDIT / MIXER / FX / SAMPLES buttons: EDIT = selected pad,
- *   MIXER = VOLUMES (per-column faders + M/S, plus tempo/master),
- *   FX = delay for now (beat-repeat / XY pad next), SAMPLES =
- *   collection / import placeholder (own manifest, next).
- * - Landscape (primary, music-rest use): top bar, 8-column grid
- *   (rounded-rectangle pads, height fitted so all 6 rows show)
- *   with a switchable panel on the right (EDIT / MIXER / FX /
- *   SAMPLES, one at a time — NOT all stacked). A bottom panel
- *   in phone landscape collapsed the grid to ~0 height (Paparazzi
- *   panel run, 2026-10-31): phone landscape is only ~412dp tall,
- *   and a fixed 170dp panel + header + tabs left the grid ~40dp.
- *   The right-side panel keeps the grid's full height.
- * - Portrait (handheld secondary): stacked, scrollable column, grid
- *   wrapped to 4 columns via non-lazy rows (a lazy grid inside a
- *   scrollable Column crashes: infinite-height measurement).
- */
 // Dark palette, shared by every composable below.
-private val DarkBg = Color(0xFF121218)
-private val DarkPanel = Color(0xFF1C1C26)
-private val DarkTab = Color(0xFF262633)
-private val TextMain = Color(0xFFF2F2F7)
-private val TextDim = Color(0xFF9A9AAA)
-private val AccentAmber = Color(0xFFFFC107)
-private val PlayingTeal = Color(0xFF00BFA5)
+internal val DarkBg = Color(0xFF10151E)
+internal val DarkPanel = Color(0xFF192231)
+internal val DarkTab = Color(0xFF263247)
+internal val TextMain = Color(0xFFF1F5FA)
+internal val TextDim = Color(0xFFB6C2D3)
+internal val AccentAmber = Color(0xFFFFCF77)
+internal val PlayingTeal = Color(0xFF77DED0)
 
 @Composable
 fun PlayRxScreen(
@@ -131,25 +82,15 @@ fun PlayRxScreen(
         )
     ) {
         Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
-            if (isLandscape) {
-                LandscapeContent(state, actions)
-            } else {
-                PortraitContent(state, actions)
-            }
-            if (state.showProjectSettings) {
-                ProjectSettingsOverlay(state, actions)
-            }
-            if (state.showProjects) {
-                ProjectsOverlay(state, actions)
-            }
+            PerformanceConsole(state, actions, isLandscape)
         }
     }
 }
 
 private val PitchNames = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
-private fun pitchName(pc: Int): String = PitchNames[((pc % 12) + 12) % 12]
+internal fun pitchName(pc: Int): String = PitchNames[((pc % 12) + 12) % 12]
 
-private fun columnColor(col: Int): Color = when (col) {
+internal fun columnColor(col: Int): Color = when (col) {
     0 -> Color(0xFFD32F2F) // Kick red
     1 -> Color(0xFFEF6C00) // Snare orange
     2 -> Color(0xFFF9A825) // Tops yellow
@@ -161,161 +102,7 @@ private fun columnColor(col: Int): Color = when (col) {
 }
 
 @Composable
-private fun PadButton(state: PlayRxState, actions: PlayRxActions, pad: Int, modifier: Modifier = Modifier, onPadClick: ((Int) -> Unit)? = null) {
-    val isActiveLoop = state.activeLoops.contains(pad)
-    val isArmed = state.armedLoops.contains(pad)
-    val isSelected = state.selectedPad == pad
-    val col = columnColor(SampleBank.columnOf(pad))
-    // Remixlive pad read, dark version:
-    // - unselected, not playing: pale fill + dim outline
-    // - playing: filled solid colour
-    // - playing + selected: filled solid + dark (black) outline
-    // - selected, not playing: pale fill + strong colour outline
-    // The old code made every selected pad amber and every active
-    // loop teal, which hid the pad's own column colour entirely.
-    val container = when {
-        isActiveLoop -> col
-        isArmed -> col.copy(alpha = 0.35f)
-        isSelected -> col.copy(alpha = 0.35f)
-        else -> col.copy(alpha = 0.22f)
-    }
-    val border = when {
-        isActiveLoop && isSelected -> BorderStroke(3.dp, Color.Black)
-        isActiveLoop -> BorderStroke(1.dp, Color.Black.copy(alpha = 0.35f))
-        // Armed (waiting for the next bar) reads as a white ring:
-        // it is NOT playing yet, so it must not use the filled
-        // playing colour, and it must not look merely selected.
-        isArmed -> BorderStroke(2.dp, Color.White)
-        isSelected -> BorderStroke(2.dp, col)
-        else -> BorderStroke(1.dp, col.copy(alpha = 0.45f))
-    }
-    val content = when {
-        isActiveLoop -> if (col == columnColor(2)) Color.Black else Color.White
-        isSelected -> Color.White
-        else -> col
-    }
-    // GATE pads (2026-11-08): hold to play. A press starts the
-    // voice, the release stops it — a tap never latches. The
-    // hold does not record into the sequence (a held note has no
-    // step duration yet); sequenced GATE hits fire once via the
-    // normal tap path.
-    if (state.gatePads.contains(pad)) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(container)
-                .border(border, RoundedCornerShape(12.dp))
-                .pointerInput(pad) {
-                    detectTapGestures(
-                        onPress = {
-                            actions.onPadPress(pad)
-                            tryAwaitRelease()
-                            actions.onPadRelease(pad)
-                        },
-                    )
-                },
-        ) {
-            Text(SampleBank.PAD_NAMES[pad], fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, color = content)
-        }
-        return
-    }
-    Button(
-        onClick = { (onPadClick ?: actions.onPadClick)(pad) },
-        shape = RoundedCornerShape(12.dp),
-        contentPadding = PaddingValues(2.dp),
-        border = border,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = container,
-            contentColor = content,
-        ),
-        modifier = modifier,
-    ) {
-        Text(SampleBank.PAD_NAMES[pad], fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-    }
-}
-
-@Composable
-private fun PadGridRows(state: PlayRxState, actions: PlayRxActions, columns: Int, modifier: Modifier = Modifier, onPadClick: ((Int) -> Unit)? = null) {
-    val rows = (SampleBank.PAD_COUNT + columns - 1) / columns
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = modifier) {
-        for (row in 0 until rows) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                for (col in 0 until columns) {
-                    val pad = row * columns + col
-                    if (pad < SampleBank.PAD_COUNT) {
-                        PadButton(state, actions, pad, Modifier.weight(1f).aspectRatio(1f), onPadClick)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PadGrid(
-    state: PlayRxState,
-    actions: PlayRxActions,
-    columns: Int,
-    padHeight: androidx.compose.ui.unit.Dp,
-    modifier: Modifier = Modifier,
-    onPadClick: ((Int) -> Unit)? = null,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columns),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier,
-    ) {
-        items(SampleBank.PAD_COUNT) { pad ->
-            PadButton(state, actions, pad, Modifier.height(padHeight), onPadClick)
-        }
-    }
-}
-
-
-@Composable
-private fun BeatCounter(state: PlayRxState, modifier: Modifier = Modifier) {
-    // Circular beat counter (2026-11-02): a ring that fills through
-    // the current bar, with the beat number in the centre and the
-    // bar number below it. The baseline starts at Bar 1 Beat 1 when
-    // Play is tapped or the first loop starts, and advances from
-    // there while the transport runs; Stop resets it to Bar 1.
-    Box(modifier = modifier.size(64.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val stroke = 4.dp.toPx()
-            drawArc(
-                color = DarkTab,
-                startAngle = -90f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(stroke / 2, stroke / 2),
-                size = Size(size.width - stroke, size.height - stroke),
-                style = Stroke(width = stroke),
-            )
-            drawArc(
-                color = AccentAmber,
-                startAngle = -90f,
-                sweepAngle = (state.barProgress.coerceIn(0f, 1f) * 360f).coerceAtLeast(2f),
-                useCenter = false,
-                topLeft = Offset(stroke / 2, stroke / 2),
-                size = Size(size.width - stroke, size.height - stroke),
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                state.transportBeat.toString(),
-                color = if (state.isPlaying) TextMain else TextDim,
-                fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-            )
-            Text("BAR ${state.transportBar}", color = TextDim, fontSize = 8.sp, maxLines = 1, softWrap = false)
-        }
-    }
-}
-
-@Composable
-private fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) {
+internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) {
     // Project settings menu (2026-11-02): everything project-wide
     // lives here, not scattered across MIXER/FX. MIXER is now only
     // the per-column strips; tempo, key, master volume and the
@@ -377,44 +164,7 @@ private fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun RecMenuButton(state: PlayRxState, actions: PlayRxActions) {
-    // Top-right Rec dropdown (2026-11-08): Song (loops/sequences
-    // to the timeline), Drums & Sounds (to a sequence), Master
-    // Audio (the live mix to a WAV). Off stops the mode; leaving
-    // Master Audio saves the WAV.
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        Button(
-            onClick = { expanded = true },
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (state.recordMode == "OFF") DarkTab else Color(0xFFD32F2F),
-                contentColor = if (state.recordMode == "OFF") TextMain else Color.White,
-            ),
-        ) {
-            Text(if (state.recordMode == "OFF") "● Rec" else "● ${state.recordMode}", fontSize = 12.sp, maxLines = 1, softWrap = false)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            for ((label, mode) in listOf(
-                "Off" to "OFF",
-                "Song — loops to the timeline" to "SONG",
-                "Drums & Sounds — to a sequence" to "DRUMS",
-                "Master Audio — mix to WAV" to "MASTER",
-            )) {
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        expanded = false
-                        actions.onRecordMode(mode)
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
+internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
     // Projects + Live Set (2026-11-08): the home-screen set of
     // projects, newest first, plus the Master Audio recordings.
     Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
@@ -501,25 +251,6 @@ private fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                         ) { Text("Share") }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TopTabs(state: PlayRxState, actions: PlayRxActions) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (tab in listOf("LOOP", "SEQ", "DRUM", "SONG")) {
-            val selected = state.selectedTab == tab
-            Button(
-                onClick = { actions.onTabSelect(tab) },
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (selected) Color.White else DarkTab,
-                    contentColor = if (selected) Color.Black else TextDim,
-                ),
-            ) {
-                Text(tab, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
             }
         }
     }
@@ -780,70 +511,7 @@ private fun ColumnFilterPanel(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun TransportButtons(state: PlayRxState, actions: PlayRxActions) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = actions.onPlayToggle,
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (state.isPlaying) PlayingTeal else DarkTab,
-                contentColor = if (state.isPlaying) Color.Black else TextMain,
-            ),
-        ) {
-            Text(if (state.isPlaying) "Pause" else "Play")
-        }
-        Button(
-            onClick = actions.onStop,
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-        ) {
-            Text("Stop")
-        }
-        Button(
-            onClick = actions.onConnectMidi,
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-        ) {
-            Text("Connect MIDI")
-        }
-    }
-}
-
-@Composable
-private fun PanelSwitchButton(state: PlayRxState, actions: PlayRxActions, panel: String, modifier: Modifier = Modifier) {
-    Button(
-        onClick = { actions.onPanelSelect(panel) },
-        contentPadding = PaddingValues(4.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (state.selectedPanel == panel) AccentAmber else DarkTab,
-            contentColor = if (state.selectedPanel == panel) Color.Black else TextDim,
-        ),
-        modifier = modifier,
-    ) {
-        Text(panel, fontSize = 11.sp, maxLines = 1, softWrap = false)
-    }
-}
-
-@Composable
-private fun PanelSwitch(state: PlayRxState, actions: PlayRxActions) {
-    // 2x2, not a single Row: four full-size buttons do not fit a
-    // 260dp landscape panel column, and the 4th (SAMPLES) was cut
-    // off the right edge in the panel2 screenshots (2026-10-31).
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            PanelSwitchButton(state, actions, "EDIT", Modifier.weight(1f))
-            PanelSwitchButton(state, actions, "MIXER", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            PanelSwitchButton(state, actions, "FX", Modifier.weight(1f))
-            PanelSwitchButton(state, actions, "SAMPLES", Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: Modifier = Modifier) {
+internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: Modifier = Modifier) {
     // The side panel itself is a dark card, so the panel area reads
     // as one Remixlive-style lower panel, not as loose controls on
     // the background.
@@ -858,7 +526,7 @@ private fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: Mo
                             contentColor = if (state.editPattern) Color.Black else TextMain,
                         ),
                     ) {
-                        Text(if (state.editPattern) "Edit: On — tap a pad to select" else "Edit pattern")
+                        Text(if (state.editPattern) "Audition pads" else "Select pads")
                     }
                 }
                 PadEditPanel(state, actions)
@@ -1040,7 +708,7 @@ private fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: Mo
                 Text(
                     "Snap = tempo-stretch to project BPM, pitch kept. " +
                         "Cut = start/end snap to the 16th grid at project BPM. " +
-                        "Project key (in Mixer) transposes melodic samples; drums do not follow it.",
+                        "Changing the project key transposes melodic samples.",
                     style = MaterialTheme.typography.bodySmall, color = TextDim,
                 )
             }
@@ -1203,7 +871,7 @@ private fun PadEditPanel(state: PlayRxState, actions: PlayRxActions) {
     val col = columnColor(SampleBank.columnOf(pad))
     Column {
         Text(
-            "Pad: ${SampleBank.PAD_NAMES[pad]} ($type) — tap Edit pattern, then a pad, to select without playing",
+            "${SampleBank.PAD_NAMES[pad]} · $type",
             style = MaterialTheme.typography.bodySmall, color = TextDim,
         )
         Text("Pad volume: ${(state.padVolumes[pad] * 100).toInt()}%", color = TextMain)
@@ -1239,7 +907,7 @@ private fun PadEditPanel(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun ScaleKeyboardView(state: PlayRxState, actions: PlayRxActions, modifier: Modifier = Modifier) {
+internal fun ScaleKeyboardView(state: PlayRxState, actions: PlayRxActions, modifier: Modifier = Modifier) {
     // Scale Keyboard (2026-11-08): the expandable keyboard at the
     // bottom of Drum View. Root follows the project key, so the keys
     // are always in key; scale flavour and octave are the player's
@@ -1292,10 +960,6 @@ private fun ScaleKeyboardView(state: PlayRxState, actions: PlayRxActions, modifi
                 ) { Text(name, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
             }
         }
-        Text(
-            "Play melodies live over the loops. With ● Rec on (SEQ tab), taps quantize into the sequence.",
-            style = MaterialTheme.typography.bodySmall, color = TextDim,
-        )
     }
 }
 
@@ -1337,7 +1001,7 @@ private fun SequencerRow(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun SeqView(state: PlayRxState, actions: PlayRxActions) {
+internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
     // SEQ for real (2026-11-08): the sequence list + step editor.
     // List on top (tap to select, Delete removes), general controls
     // (Loop / One shot, Gain), pad chips for the sounds in the
@@ -1406,7 +1070,7 @@ private fun SeqView(state: PlayRxState, actions: PlayRxActions) {
             )
         }
         Text(
-            "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]} — tap Edit pattern, pick a pad, then toggle steps",
+            "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}",
             style = MaterialTheme.typography.bodySmall, color = TextDim,
         )
         val padsWithSteps = (listOf(state.selectedPad) +
@@ -1507,7 +1171,7 @@ private fun SeqView(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun SongView(state: PlayRxState, actions: PlayRxActions) {
+internal fun SongView(state: PlayRxState, actions: PlayRxActions) {
     // SONG for real (2026-11-08): a timeline, not a grid. Bars
     // across the top, the 8 instrument columns as tracks down the
     // left, clips placed on it. Tap an empty cell to place the
@@ -1644,184 +1308,6 @@ private fun SongView(state: PlayRxState, actions: PlayRxActions) {
                 "No clip selected.",
                 style = MaterialTheme.typography.bodySmall, color = TextDim,
             )
-        }
-    }
-}
-
-@Composable
-private fun PortraitContent(state: PlayRxState, actions: PlayRxActions) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-    ) {
-        Text("PlayRX Live", style = MaterialTheme.typography.headlineMedium, color = TextMain)
-        Text(state.midiStatus, style = MaterialTheme.typography.bodySmall, color = TextDim)
-        Text("Chord: ${state.chordText}", style = MaterialTheme.typography.titleMedium, color = TextMain)
-        Row(modifier = Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BeatCounter(state)
-            Button(
-                onClick = actions.onProjectSettingsToggle,
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-            ) { Text("Project") }
-            RecMenuButton(state, actions)
-            Button(
-                onClick = actions.onProjectsToggle,
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-            ) { Text("Live Set") }
-            TransportButtons(state, actions)
-        }
-        TopTabs(state, actions)
-        if (state.selectedTab == "LOOP") {
-            PadGridRows(state, actions, columns = 4, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-        } else if (state.selectedTab == "SEQ") {
-            SeqView(state, actions)
-        } else if (state.selectedTab == "DRUM") {
-            Text(
-                "Drum — one-shots over the loops. Loops keep playing when you switch here.",
-                style = MaterialTheme.typography.bodySmall, color = TextDim,
-            )
-            PadGridRows(
-                state, actions, columns = 4,
-                onPadClick = actions.onDrumPadClick,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            )
-            ScaleKeyboardView(state, actions, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-        } else {
-            SongView(state, actions)
-        }
-        // Switchable bottom panel, NOT stacked inside LOOP: Edit and
-        // Mixer are their own panels (Tutorial Tour structure).
-        PanelSwitch(state, actions)
-        BottomPanel(state, actions, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-        Text(
-            "48 pads, 8 instrument columns x 6 variations. All sounds are synthesized " +
-                "in the app — no sample packs needed. Pad and FX columns are loop pads " +
-                "that repeat every bar. MIDI chord readout works when a keyboard " +
-                "is connected; chord-following of loops comes with MIDI testing later.",
-            style = MaterialTheme.typography.bodySmall, color = TextDim,
-            modifier = Modifier.padding(top = 12.dp),
-        )
-    }
-}
-
-@Composable
-private fun LandscapeContent(state: PlayRxState, actions: PlayRxActions) {
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("PlayRX Live", style = MaterialTheme.typography.titleLarge, color = TextMain)
-                Text(state.midiStatus, style = MaterialTheme.typography.bodySmall, color = TextDim)
-                Text("Chord: ${state.chordText}", style = MaterialTheme.typography.titleSmall, color = TextMain)
-            }
-            BeatCounter(state)
-            Button(
-                onClick = actions.onProjectSettingsToggle,
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-            ) { Text("Project") }
-            RecMenuButton(state, actions)
-            Button(
-                onClick = actions.onProjectsToggle,
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-            ) { Text("Live Set") }
-            TransportButtons(state, actions)
-        }
-        TopTabs(state, actions)
-        if (state.selectedTab == "LOOP") {
-            // Grid left, ONE switchable panel right. The old layout
-            // stacked BPM + Edit + Mixer all at once in the side
-            // column; now only the selected panel shows, switched
-            // by EDIT / MIXER / FX / SAMPLES above it.
-            Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
-                BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().padding(end = 12.dp)) {
-                    val rows = 6
-                    val spacing = 6.dp
-                    val padHeight = (maxHeight - spacing * (rows - 1)) / rows
-                    PadGrid(
-                        state, actions, columns = 8, padHeight = padHeight,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Column(
-                    modifier = Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                ) {
-                    PanelSwitch(state, actions)
-                    BottomPanel(state, actions, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                }
-            }
-            Text(
-                "8 columns x 6 variations = 48 pads. Pad + FX columns loop.",
-                style = MaterialTheme.typography.bodySmall, color = TextDim,
-            )
-        } else if (state.selectedTab == "DRUM") {
-            // Drum grid left (one-shots, even on loop columns),
-            // Scale Keyboard below it, ONE switchable panel right —
-            // the same right-panel layout as LOOP.
-            Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
-                Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(end = 12.dp)) {
-                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        val rows = 6
-                        val spacing = 6.dp
-                        val padHeight = (maxHeight - spacing * (rows - 1)) / rows
-                        PadGrid(
-                            state, actions, columns = 8, padHeight = padHeight,
-                            modifier = Modifier.fillMaxSize(),
-                            onPadClick = actions.onDrumPadClick,
-                        )
-                    }
-                    ScaleKeyboardView(state, actions, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                }
-                Column(
-                    modifier = Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                ) {
-                    PanelSwitch(state, actions)
-                    BottomPanel(state, actions, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                }
-            }
-            Text(
-                "Drum — one-shots over the loops. Loops keep playing when you switch here.",
-                style = MaterialTheme.typography.bodySmall, color = TextDim,
-            )
-        } else if (state.selectedTab == "SEQ") {
-            // Same right-panel layout as LOOP/DRUM: content left,
-            // ONE switchable panel right. The earlier layout stacked
-            // the panel switch + a 170dp panel below the content,
-            // which left the SEQ editor ~0dp tall in phone landscape
-            // (verified in the dc195a5 screenshots: panel only, no
-            // Sequences list visible).
-            Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(end = 12.dp),
-                ) {
-                    SeqView(state, actions)
-                }
-                Column(
-                    modifier = Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                ) {
-                    PanelSwitch(state, actions)
-                    BottomPanel(state, actions, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                }
-            }
-        } else {
-            // SONG: same right-panel layout as SEQ above.
-            Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(end = 12.dp),
-                ) {
-                    SongView(state, actions)
-                }
-                Column(
-                    modifier = Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                ) {
-                    PanelSwitch(state, actions)
-                    BottomPanel(state, actions, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                }
-            }
         }
     }
 }

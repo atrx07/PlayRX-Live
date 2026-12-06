@@ -342,6 +342,7 @@ class PlaybackEngine {
     /** Bar (1-based), beat in bar (1..4), progress through the bar 0..1. */
     var onTransportPositionChanged: ((Int, Int, Float) -> Unit)? = null
     var onLoopsChanged: ((Set<Int>) -> Unit)? = null
+    var onMasterCaptureLimitReached: (() -> Unit)? = null
 
     // Sequencer: the selected sequence's cells are the pattern.
     // Every step is a StepCell (velocity / offset / duration /
@@ -1386,6 +1387,7 @@ class PlaybackEngine {
                 if (masterFrames == capture.size) {
                     masterRecording = false
                     masterCaptureFull = true
+                    onMasterCaptureLimitReached?.invoke()
                 }
             }
             val shortL = (clampedL * 32767).toInt().toShort()

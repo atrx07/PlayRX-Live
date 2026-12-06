@@ -1,0 +1,554 @@
+package com.playrx.live.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.playrx.live.audio.SampleBank
+import kotlin.math.roundToInt
+
+private val Workspaces = listOf("LOOP", "SEQ", "DRUM", "SONG")
+private val Tools = listOf("EDIT" to "Edit", "MIXER" to "Mixer", "FX" to "FX", "SAMPLES" to "Samples")
+private val ControlShape = RoundedCornerShape(9.dp)
+private const val PADS_PER_BANK = 16
+
+internal val PadBanks = (0 until SampleBank.PAD_COUNT).chunked(PADS_PER_BANK)
+
+internal enum class PadInput { SELECT, ONE_SHOT, HOLD, TRIGGER }
+
+internal fun PlayRxState.padInput(pad: Int): PadInput = when {
+    editPattern || selectedPanel == "SAMPLES" -> PadInput.SELECT
+    selectedTab == "DRUM" -> PadInput.ONE_SHOT
+    pad in gatePads -> PadInput.HOLD
+    else -> PadInput.TRIGGER
+}
+
+@Composable
+internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
+    Column(Modifier.fillMaxSize()) {
+        ConsoleHeader(state, actions)
+        HorizontalDivider(color = DarkTab)
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                state.showProjects -> ProjectsOverlay(state, actions)
+                state.showProjectSettings -> ProjectSettingsOverlay(state, actions)
+                else -> ConsoleWorkspace(state, actions, isLandscape)
+            }
+        }
+
+        HorizontalDivider(color = DarkTab)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                state.midiStatus,
+                color = TextDim,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                state.chordText,
+                color = TextMain,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConsoleHeader(state: PlayRxState, actions: PlayRxActions) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().background(DarkPanel).padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        val showTitle = maxWidth >= 800.dp
+        if (maxWidth >= 600.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showTitle) {
+                    Text("PlayRX", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                WorkspaceTabs(state, actions, Modifier.weight(1f))
+                TransportControls(state, actions, Modifier.width(336.dp))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TransportControls(state, actions, Modifier.fillMaxWidth())
+                WorkspaceTabs(state, actions, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceTabs(state: PlayRxState, actions: PlayRxActions, modifier: Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (tab in Workspaces) {
+            ChoiceButton(tab, state.selectedTab == tab, Modifier.weight(1f)) { actions.onTabSelect(tab) }
+        }
+    }
+}
+
+@Composable
+private fun TransportControls(state: PlayRxState, actions: PlayRxActions, modifier: Modifier) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ConsoleButton(
+            if (state.isPlaying) "Pause" else "Play",
+            Modifier.width(60.dp),
+            highlighted = state.isPlaying,
+            onClick = actions.onPlayToggle,
+        )
+        ConsoleButton("Stop", Modifier.width(56.dp), onClick = actions.onStop)
+        Button(
+            onClick = actions.onProjectSettingsToggle,
+            shape = ControlShape,
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(state.bpm.roundToInt().toString(), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(
+                    "BPM · ${state.transportBar}:${state.transportBeat}",
+                    color = TextDim,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics {
+                        stateDescription = "Bar ${state.transportBar}, beat ${state.transportBeat}"
+                    },
+                )
+            }
+        }
+        RecordControl(state, actions)
+        ConsoleMenu(state, actions)
+    }
+}
+
+@Composable
+private fun RecordControl(state: PlayRxState, actions: PlayRxActions) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = when {
+        state.masterExportInProgress -> "Saving…"
+        state.masterCaptureFull && state.recordMode == "MASTER" -> "Save take"
+        state.masterRecording -> "Master rec"
+        state.recordMode == "MASTER" -> "Retry save"
+        state.recordMode == "DRUMS" -> "Drum rec"
+        state.recordMode == "SONG" -> "Song rec"
+        else -> "Rec"
+    }
+    Box {
+        ConsoleButton(
+            label,
+            Modifier.width(88.dp),
+            highlighted = state.masterRecording || state.recordMode == "DRUMS" || state.recordMode == "SONG",
+            enabled = !state.masterExportInProgress,
+        ) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for ((mode, label) in listOf(
+                "OFF" to if (state.recordMode == "MASTER") "Stop and save WAV" else "Recording off",
+                "MASTER" to "Master audio · WAV",
+                "DRUMS" to "Drums and sounds · Sequence",
+                "SONG" to "Song · Timeline",
+            )) {
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        expanded = false
+                        actions.onRecordMode(mode)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsoleMenu(state: PlayRxState, actions: PlayRxActions) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        ConsoleButton("Menu", Modifier.width(58.dp)) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text("Projects") }, onClick = {
+                expanded = false
+                if (!state.showProjects) actions.onProjectsToggle()
+            })
+            DropdownMenuItem(text = { Text("Connect MIDI") }, onClick = {
+                expanded = false
+                actions.onConnectMidi()
+            })
+        }
+    }
+}
+
+@Composable
+private fun ConsoleButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = ControlShape,
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (highlighted) PlayingTeal else DarkTab,
+            contentColor = if (highlighted) DarkBg else TextMain,
+        ),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun ChoiceButton(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        shape = ControlShape,
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (active) Color(0xFF314B58) else DarkTab,
+            contentColor = if (active) PlayingTeal else TextDim,
+        ),
+        modifier = modifier.heightIn(min = 48.dp).semantics { selected = active },
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun ConsoleWorkspace(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp)) {
+        val panel = state.selectedPanel
+        val splitTools = maxWidth >= 740.dp && state.selectedTab == "LOOP" &&
+            (panel == "EDIT" || panel == "SAMPLES")
+        if (isLandscape && maxWidth >= 560.dp) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (panel == null) {
+                    WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
+                } else if (splitTools) {
+                    WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
+                    ToolPane(state, actions, panel, Modifier.width(282.dp))
+                } else {
+                    ToolPane(state, actions, panel, Modifier.weight(1f))
+                }
+                Column(Modifier.width(68.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ToolButtons(state, actions, { Modifier.fillMaxWidth() })
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (panel == null) {
+                    WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
+                } else {
+                    ToolPane(state, actions, panel, Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ToolButtons(state, actions, { Modifier.weight(1f) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolButtons(state: PlayRxState, actions: PlayRxActions, buttonModifier: () -> Modifier) {
+    for ((panel, label) in Tools) {
+        val open = state.selectedPanel == panel
+        ChoiceButton(label, open, buttonModifier()) { actions.onPanelSelect(if (open) null else panel) }
+    }
+}
+
+@Composable
+private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, modifier: Modifier) {
+    Column(
+        modifier = modifier.fillMaxHeight().fillMaxWidth().clip(ControlShape).background(DarkPanel),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                Tools.firstOrNull { it.first == panel }?.second ?: panel,
+                modifier = Modifier.weight(1f),
+                color = TextMain,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            if (panel == "EDIT" || panel == "SAMPLES") PadSelector(state, actions)
+            ConsoleButton("Close") { actions.onPanelSelect(null) }
+        }
+        HorizontalDivider(color = DarkTab)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            BottomPanel(state, actions, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun PadSelector(state: PlayRxState, actions: PlayRxActions) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        ConsoleButton(SampleBank.PAD_NAMES[state.selectedPad]) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SampleBank.PAD_NAMES.forEachIndexed { pad, name ->
+                DropdownMenuItem(text = { Text(name) }, onClick = {
+                    expanded = false
+                    actions.onPadSelect(pad)
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceContent(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean, modifier: Modifier) {
+    when (state.selectedTab) {
+        "LOOP" -> BoxWithConstraints(modifier.fillMaxSize()) {
+            val fullGrid = maxWidth >= (if (isLandscape) 440.dp else 600.dp)
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!fullGrid) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        BankButtons(state.loopBank, actions.onLoopBankSelect)
+                    }
+                }
+                val pads = if (fullGrid) SampleBank.PAD_NAMES.indices.toList() else PadBanks[state.loopBank]
+                PerformanceGrid(state, actions, pads, if (fullGrid) 8 else 4, Modifier.weight(1f))
+            }
+        }
+        "DRUM" -> DrumWorkspace(state, actions, modifier)
+        else -> Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(4.dp)) {
+            if (state.selectedTab == "SEQ") SeqView(state, actions)
+            else SongView(state, actions)
+        }
+    }
+}
+
+@Composable
+private fun DrumWorkspace(state: PlayRxState, actions: PlayRxActions, modifier: Modifier) {
+    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            ChoiceButton("Pads", !state.drumKeys, Modifier.width(58.dp)) { actions.onDrumKeysChange(false) }
+            ChoiceButton("Keys", state.drumKeys, Modifier.width(58.dp)) { actions.onDrumKeysChange(true) }
+            if (!state.drumKeys) {
+                Box(Modifier.weight(1f))
+                BankButtons(state.drumBank, actions.onDrumBankSelect)
+            }
+        }
+        if (state.drumKeys) {
+            ScaleKeyboardView(state, actions, Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(4.dp))
+        } else {
+            PerformanceGrid(state, actions, PadBanks[state.drumBank], 4, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun BankButtons(current: Int, onSelect: (Int) -> Unit) {
+    PadBanks.indices.forEach { bank ->
+        val letter = 'A' + bank
+        ChoiceButton(
+            "$letter",
+            current == bank,
+            Modifier.width(48.dp).semantics { contentDescription = "Bank $letter" },
+        ) { onSelect(bank) }
+    }
+}
+
+@Composable
+private fun PerformanceGrid(
+    state: PlayRxState,
+    actions: PlayRxActions,
+    pads: List<Int>,
+    columns: Int,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val gap = 5.dp
+        val rows = (pads.size + columns - 1) / columns
+        val minimumHeight = if (columns == 8) 40.dp else 48.dp
+        val padHeight = ((maxHeight - gap * (rows - 1)) / rows).coerceAtLeast(minimumHeight)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(pads, key = { it }) { pad ->
+                PerformancePad(state, actions, pad, columns == 8, Modifier.height(padHeight))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PerformancePad(
+    state: PlayRxState,
+    actions: PlayRxActions,
+    pad: Int,
+    compact: Boolean,
+    modifier: Modifier,
+) {
+    val input = state.padInput(pad)
+    val currentActions by rememberUpdatedState(actions)
+    val armed = pad in state.armedLoops
+    val playing = pad in state.activeLoops || pad in state.heldGatePads
+    val chosen = state.selectedPad == pad
+    val color = columnColor(SampleBank.columnOf(pad))
+    val status = when {
+        armed -> "Queued"
+        pad in state.heldGatePads -> "Held"
+        playing -> "Playing"
+        input == PadInput.HOLD -> "Hold"
+        else -> null
+    }
+    val panelColor = color.copy(alpha = if (playing) 0.29f else 0.10f).compositeOver(DarkPanel)
+    val border = when {
+        chosen -> TextMain
+        armed -> AccentAmber
+        playing -> color
+        else -> color.copy(alpha = 0.38f)
+    }
+    val shape = RoundedCornerShape(8.dp)
+    val press = if (input == PadInput.HOLD) {
+        Modifier.pointerInput(pad) {
+            detectTapGestures(onPress = {
+                val pressedActions = currentActions
+                pressedActions.onPadPress(pad)
+                try {
+                    tryAwaitRelease()
+                } finally {
+                    pressedActions.onPadRelease(pad)
+                }
+            })
+        }.semantics {
+            role = Role.Button
+            onClick(label = "Play pad") {
+                currentActions.onPadClick(pad)
+                true
+            }
+        }
+    } else {
+        Modifier.clickable(role = Role.Button, onClickLabel = if (input == PadInput.SELECT) "Select pad" else "Trigger pad") {
+            when (input) {
+                PadInput.SELECT -> actions.onPadSelect(pad)
+                PadInput.ONE_SHOT -> actions.onDrumPadClick(pad)
+                PadInput.TRIGGER, PadInput.HOLD -> actions.onPadClick(pad)
+            }
+        }
+    }
+    val padName = SampleBank.PAD_NAMES[pad]
+    Box(
+        modifier.fillMaxWidth()
+            .clip(shape)
+            .background(panelColor)
+            .border(if (chosen || armed) 2.dp else 1.dp, border, shape)
+            .then(press)
+            .semantics {
+                selected = chosen
+                if (status != null) stateDescription = status
+            },
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterStart)
+                .padding(start = 2.dp)
+                .width(3.dp)
+                .fillMaxHeight(0.6f)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Column(
+            modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 5.dp, top = 2.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                padName,
+                color = TextMain,
+                fontSize = if (compact) 12.sp else 15.sp,
+                lineHeight = if (compact) 15.sp else 19.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = if (compact) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val detail = status ?: state.padSampleNames[pad]
+            if (detail != null) {
+                Text(
+                    detail,
+                    color = if (armed) AccentAmber else if (playing) PlayingTeal else TextDim,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

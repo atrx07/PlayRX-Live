@@ -12,7 +12,7 @@ import org.junit.Test
  * `gradle recordPaparazziDebug` (manual screenshots job in android.yml)
  * and uploads app/build/paparazzi/ as an artifact for review.
  *
- * Four viewports, four states each = 16 screenshots:
+ * The console is covered on phone and tablet in both orientations:
  * - Phone portrait: Pixel 6, portrait (handheld use)
  * - Phone landscape: Pixel 6, landscape (the music-rest use — primary)
  * - Tablet portrait: Pixel C, portrait
@@ -44,6 +44,8 @@ private fun playingState(): PlayRxState = PlayRxState(
     currentStep = 3,
     // Loop pads are columns 5 (Pad) and 7 (FX): pad 5 and pad 15.
     activeLoops = setOf(5, 15),
+    armedLoops = setOf(13),
+    padSampleNames = mapOf(5 to "Warm pad.wav"),
     selectedPad = 5,
     projectKeyMidi = 5,
     transportBar = 2,
@@ -64,7 +66,6 @@ private fun drumState(): PlayRxState {
         currentStep = 4,
         selectedPad = 0,
         selectedTab = "DRUM",
-        selectedPanel = "MIXER",
         projectKeyMidi = 5,
         scaleName = "Minor",
         scaleOctave = 4,
@@ -87,7 +88,6 @@ private fun seqState(): PlayRxState {
         currentStep = 4,
         selectedPad = 0,
         selectedTab = "SEQ",
-        selectedPanel = "MIXER",
         sequences = listOf(Triple("seq-1", "Seq 1", 5), Triple("seq-2", "Chorus", 0)),
         selectedSequenceId = "seq-1",
         selectedSequenceLoop = true,
@@ -249,8 +249,12 @@ class PhonePortraitScreenshotTest {
         paparazzi.snapshot { PlayRxScreen(playingState(), isLandscape = false) }
     }
 
-    @Test fun drumScale() {
+    @Test fun drumPads() {
         paparazzi.snapshot { PlayRxScreen(drumState(), isLandscape = false) }
+    }
+
+    @Test fun drumScale() {
+        paparazzi.snapshot { PlayRxScreen(drumState().copy(drumKeys = true), isLandscape = false) }
     }
 
     @Test fun loopEditMixer() {
@@ -305,8 +309,12 @@ class PhoneLandscapeScreenshotTest {
         paparazzi.snapshot { PlayRxScreen(playingState(), isLandscape = true) }
     }
 
-    @Test fun drumScale() {
+    @Test fun drumPads() {
         paparazzi.snapshot { PlayRxScreen(drumState(), isLandscape = true) }
+    }
+
+    @Test fun drumScale() {
+        paparazzi.snapshot { PlayRxScreen(drumState().copy(drumKeys = true), isLandscape = true) }
     }
 
     @Test fun loopEditMixer() {
@@ -361,8 +369,12 @@ class TabletPortraitScreenshotTest {
         paparazzi.snapshot { PlayRxScreen(playingState(), isLandscape = false) }
     }
 
-    @Test fun drumScale() {
+    @Test fun drumPads() {
         paparazzi.snapshot { PlayRxScreen(drumState(), isLandscape = false) }
+    }
+
+    @Test fun drumScale() {
+        paparazzi.snapshot { PlayRxScreen(drumState().copy(drumKeys = true), isLandscape = false) }
     }
 
     @Test fun loopEditMixer() {
@@ -417,8 +429,12 @@ class TabletLandscapeScreenshotTest {
         paparazzi.snapshot { PlayRxScreen(playingState(), isLandscape = true) }
     }
 
-    @Test fun drumScale() {
+    @Test fun drumPads() {
         paparazzi.snapshot { PlayRxScreen(drumState(), isLandscape = true) }
+    }
+
+    @Test fun drumScale() {
+        paparazzi.snapshot { PlayRxScreen(drumState().copy(drumKeys = true), isLandscape = true) }
     }
 
     @Test fun loopEditMixer() {
@@ -455,5 +471,23 @@ class TabletLandscapeScreenshotTest {
 
     @Test fun samplesSearch() {
         paparazzi.snapshot { PlayRxScreen(samplesState(), isLandscape = true) }
+    }
+}
+
+
+class CompactConsoleScreenshotTest {
+    @get:Rule
+    val paparazzi = Paparazzi(
+        deviceConfig = DeviceConfig.PIXEL_6.copy(screenWidth = 945, screenHeight = 1680, fontScale = 1.5f),
+        theme = "android:Theme.Material.Light.NoActionBar",
+    )
+
+    @Test fun recordingTransport() {
+        val saving = playingState().copy(recordMode = "MASTER", masterExportInProgress = true)
+        paparazzi.snapshot { PlayRxScreen(saving, isLandscape = false) }
+    }
+
+    @Test fun finalDrumBank() {
+        paparazzi.snapshot { PlayRxScreen(drumState().copy(drumBank = 2), isLandscape = false) }
     }
 }
