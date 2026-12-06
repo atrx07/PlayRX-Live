@@ -1,5 +1,6 @@
 package com.playrx.live.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,10 +41,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -128,7 +135,7 @@ private fun ConsoleHeader(state: PlayRxState, actions: PlayRxActions) {
                     Text("PlayRX", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
                 WorkspaceTabs(state, actions, Modifier.weight(1f))
-                TransportControls(state, actions, Modifier.width(336.dp))
+                TransportControls(state, actions, Modifier.width(352.dp))
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -162,29 +169,94 @@ private fun TransportControls(state: PlayRxState, actions: PlayRxActions, modifi
             onClick = actions.onPlayToggle,
         )
         ConsoleButton("Stop", Modifier.width(56.dp), onClick = actions.onStop)
-        Button(
-            onClick = actions.onProjectSettingsToggle,
-            shape = ControlShape,
-            contentPadding = PaddingValues(horizontal = 4.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(state.bpm.roundToInt().toString(), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(
-                    "BPM · ${state.transportBar}:${state.transportBeat}",
-                    color = TextDim,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics {
-                        stateDescription = "Bar ${state.transportBar}, beat ${state.transportBeat}"
-                    },
-                )
-            }
-        }
+        TempoControl(state, Modifier.weight(1f), onClick = actions.onProjectSettingsToggle)
         RecordControl(state, actions)
         ConsoleMenu(state, actions)
+    }
+}
+
+@Composable
+private fun TempoControl(state: PlayRxState, modifier: Modifier, onClick: () -> Unit) {
+    val bpm = state.bpm.roundToInt()
+    Button(
+        onClick = onClick,
+        shape = ControlShape,
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
+        modifier = modifier.heightIn(min = 48.dp).semantics {
+            contentDescription = "Tempo and project settings"
+            stateDescription = "$bpm beats per minute, bar ${state.transportBar}, beat ${state.transportBeat}"
+        },
+    ) {
+        BoxWithConstraints(Modifier.clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
+            val tempoColumn = 29.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            if (maxWidth >= 31.dp + tempoColumn) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.width(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        BeatRing(state, Modifier.size(28.dp))
+                        Text(
+                            "Bar ${state.transportBar}",
+                            color = TextDim,
+                            fontSize = 8.sp,
+                            lineHeight = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(bpm.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("BPM", color = TextDim, fontSize = 8.sp, lineHeight = 10.sp, maxLines = 1)
+                    }
+                }
+            } else {
+                val diameter = minOf(maxWidth, 26.dp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    BeatRing(state, Modifier.size(diameter))
+                    Text(
+                        "$bpm BPM",
+                        fontSize = 9.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BeatRing(state: PlayRxState, modifier: Modifier) {
+    val progress = state.barProgress.coerceIn(0f, 1f)
+    val indicator = if (state.isPlaying) PlayingTeal else TextDim
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val strokeWidth = 2.dp.toPx()
+            val inset = strokeWidth / 2f
+            val diameter = (size.minDimension - strokeWidth).coerceAtLeast(0f)
+            drawCircle(TextDim.copy(alpha = 0.3f), radius = diameter / 2f, style = Stroke(strokeWidth))
+            drawArc(
+                color = indicator,
+                startAngle = -90f,
+                sweepAngle = (progress * 360f).coerceAtLeast(2f),
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(diameter, diameter),
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+            )
+        }
+        Text(
+            state.transportBeat.toString(),
+            color = if (state.isPlaying) TextMain else TextDim,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
     }
 }
 
