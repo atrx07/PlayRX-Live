@@ -424,7 +424,7 @@ class PlaybackEngine {
     private val songRecordStarts = mutableMapOf<Int, Int>()
     private var masterCapture: ShortArray? = null
     private var masterFrames = 0
-    /** Five minutes of mono 44.1 kHz, stored as 16-bit PCM. */
+    /** Five minutes of stereo 44.1 kHz, stored as 16-bit PCM. */
     private val maxMasterFrames = SampleBank.SAMPLE_RATE * 60 * 5
     @Volatile var masterRecording: Boolean = false
         private set
@@ -433,7 +433,7 @@ class PlaybackEngine {
 
     fun setRecordMode(mode: RecordMode) {
         if (recordMode == mode) return
-        val capture = if (mode == RecordMode.MASTER) ShortArray(maxMasterFrames) else null
+        val capture = if (mode == RecordMode.MASTER) ShortArray(maxMasterFrames * 2) else null
         synchronized(this) {
             if (recordMode == mode) return
             if (recordMode == RecordMode.SONG) closeSongRecordClips()
@@ -689,7 +689,12 @@ class PlaybackEngine {
 
     fun setTempo(tempo: Float) {
         synchronized(sampleEdits) {
-            val rendered = renderImportedSamples(tempo, projectKeyMidi)
+            if (bpm == tempo) return
+            val rendered = importedPads.mapValues { (_, pad) ->
+                if (pad.assignment.snapToTempo || pad.assignment.cutToGrid) {
+                    pad.copy(rendered = SampleEngine.renderPadSample(pad.raw, pad.assignment, pad.info, tempo, projectKeyMidi))
+                } else pad
+            }
             synchronized(this) {
                 bpm = tempo
                 publishImportedPads(rendered)
@@ -706,8 +711,22 @@ class PlaybackEngine {
 
     @Synchronized
     private fun publishImportedPads(pads: Map<Int, ImportedPad>) {
+        val stoppedPads = (activeLoops + pendingLoops.keys).filter { pad ->
+            pads[pad]?.let { it.assignment.playMode != PlayMode.LOOP } == true
+        }
+        val releasedGates = gateVoices.keys.filter { pad ->
+            pads[pad]?.let { it.assignment.playMode != PlayMode.GATE } == true
+        }
+        for (pad in stoppedPads) {
+            activeLoops.remove(pad)
+            pendingLoops.remove(pad)
+            if (recordMode == RecordMode.SONG) closeSongRecordClip(pad)
+            releasePad(pad)
+        }
+        for (pad in releasedGates) releasePad(pad)
         importedPads = pads
         if (activeLoops.any { it in pads }) voiceSwapRequested = true
+        if (stoppedPads.isNotEmpty() || releasedGates.isNotEmpty()) onLoopsChanged?.invoke(activeLoops.toSet())
     }
 
     /**
@@ -1263,13 +1282,19 @@ class PlaybackEngine {
             while (swapIter.hasNext()) {
                 val v = swapIter.next()
                 if (v.transportLocked && v.sourcePad in activeLoops) {
-                    val rendered = importedPads[v.sourcePad]?.rendered
+                    val pad = importedPads[v.sourcePad]
+                    val rendered = pad?.rendered
                     if (rendered != null && rendered.isNotEmpty() && rendered !== v.sample) {
+                        val position = if (pad.assignment.snapToTempo && (pad.info.originalBpm ?: 0f) > 0f) {
+                            transportAlignedPos(rendered.size, v.sample, v.pos)
+                        } else {
+                            v.pos % rendered.size
+                        }
                         swapIter.remove()
                         swapped.add(
                             Voice(
                                 rendered,
-                                transportAlignedPos(rendered.size, v.sample, v.pos),
+                                position,
                                 v.volume, v.sourcePad, transportLocked = true,
                             )
                         )
@@ -1377,21 +1402,19 @@ class PlaybackEngine {
             // off into harsh distortion. tanh rounds the top off.
             val clampedL = kotlin.math.tanh(dryL.toDouble()).toFloat()
             val clampedR = kotlin.math.tanh(dryR.toDouble()).toFloat()
-            // Master Audio recording: capture exactly what the
-            // speakers get, mono. Capped at 5 minutes; the cap
-            // stops the capture.
+            val shortL = (clampedL * 32767).toInt().toShort()
+            val shortR = (clampedR * 32767).toInt().toShort()
             if (masterRecording) {
-                val mono = (clampedL + clampedR) * 0.5f
                 val capture = checkNotNull(masterCapture)
-                capture[masterFrames++] = (mono * 32767).toInt().toShort()
-                if (masterFrames == capture.size) {
+                capture[masterFrames * 2] = shortL
+                capture[masterFrames * 2 + 1] = shortR
+                masterFrames++
+                if (masterFrames == maxMasterFrames) {
                     masterRecording = false
                     masterCaptureFull = true
                     onMasterCaptureLimitReached?.invoke()
                 }
             }
-            val shortL = (clampedL * 32767).toInt().toShort()
-            val shortR = (clampedR * 32767).toInt().toShort()
             outShorts[frame * 2] = shortL
             outShorts[frame * 2 + 1] = shortR
         }

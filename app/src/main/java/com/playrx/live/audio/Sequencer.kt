@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
  * writes taps into the selected sequence, quantized to 16ths.
  *
  * JSON is hand-rolled (no Gson/kotlinx-serialization in this repo):
- * only steps that are on are serialized, so a typical sequence is
+ * only enabled or customized steps are serialized, so a typical sequence is
  * a few hundred bytes. The Projects slice reuses this format.
  */
 data class StepCell(
@@ -89,13 +89,15 @@ data class Sequence(
         for (pad in 0 until SampleBank.PAD_COUNT) {
             for (step in 0..15) {
                 val c = cells[pad][step]
-                if (!c.on) continue
+                if (c == StepCell()) continue
                 if (!first) sb.append(",")
                 first = false
                 sb.append("[").append(pad).append(",").append(step).append(",")
                     .append(c.velocity).append(",").append(c.offsetBeats).append(",")
                     .append(c.durationBeats).append(",").append(c.roll).append(",")
-                    .append(c.pitchSemitones).append("]")
+                    .append(c.pitchSemitones)
+                if (!c.on) sb.append(",0")
+                sb.append("]")
             }
         }
         sb.append("]}")
@@ -137,14 +139,14 @@ data class Sequence(
             val loop = !json.contains("\"loop\":false")
             val gain = Regex("\"gain\":([0-9.]+)").find(json)?.groupValues?.get(1)?.toFloatOrNull() ?: 1f
             val seq = Sequence(id = id, name = name, loop = loop, gain = gain.coerceIn(0f, 1f))
-            // Only on-cells are stored: [pad,step,vel,off,dur,roll,pitch]
-            val cellRe = Regex("\\[(\\d+),(\\d+),([0-9.\\-]+),([0-9.\\-]+),([0-9.\\-]+),(\\d+),(-?\\d+)\\]")
+            // The optional trailing 0 stores a customized step that is disabled.
+            val cellRe = Regex("\\[(\\d+),(\\d+),([0-9.\\-]+),([0-9.\\-]+),([0-9.\\-]+),(\\d+),(-?\\d+)(,0)?\\]")
             var result = seq
             for (m in cellRe.findAll(json)) {
                 val pad = m.groupValues[1].toIntOrNull() ?: continue
                 val step = m.groupValues[2].toIntOrNull() ?: continue
                 val cell = StepCell(
-                    on = true,
+                    on = m.groupValues[8].isEmpty(),
                     velocity = m.groupValues[3].toFloatOrNull() ?: 1f,
                     offsetBeats = m.groupValues[4].toFloatOrNull() ?: 0f,
                     durationBeats = m.groupValues[5].toFloatOrNull() ?: 0.25f,
@@ -227,7 +229,7 @@ class SequenceStore {
         val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
         val cur = selected() ?: return -1
         val existing = cur.cell(pad, step)
-        val cell = if (existing.on) existing else StepCell(on = true)
+        val cell = existing.copy(on = true)
         updateSelected { it.withCell(pad, step, cell) }
         return step
     }
@@ -241,8 +243,7 @@ class SequenceStore {
         val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
         val cur = selected() ?: return -1
         val existing = cur.cell(pad, step)
-        val cell = if (existing.on) existing.copy(pitchSemitones = pitchSemitones)
-        else StepCell(on = true, pitchSemitones = pitchSemitones)
+        val cell = existing.copy(on = true, pitchSemitones = pitchSemitones)
         updateSelected { it.withCell(pad, step, cell) }
         return step
     }

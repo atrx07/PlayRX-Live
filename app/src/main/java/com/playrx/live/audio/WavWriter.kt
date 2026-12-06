@@ -5,7 +5,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** A completed mono capture and the number of valid frames in its buffer. */
+/** A completed interleaved stereo capture and the number of valid frames in its buffer. */
 internal class MasterRecording(val samples: ShortArray, val frames: Int)
 
 /**
@@ -28,7 +28,7 @@ object WavWriter {
     internal fun saveMasterRecording(directory: File, name: String, recording: MasterRecording): File? {
         val names = sequenceOf(name) + generateSequence(2) { it + 1 }.map { "$name-$it" }
         val file = names.map { File(directory, "$it.wav") }.first { !it.exists() }
-        val saved = writePcm(file, recording.frames, SampleBank.SAMPLE_RATE, 1) { recording.samples[it] }
+        val saved = writePcm(file, recording.frames * 2, SampleBank.SAMPLE_RATE, 2) { recording.samples[it] }
         return file.takeIf { saved }
     }
 

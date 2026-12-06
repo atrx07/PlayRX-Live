@@ -2,7 +2,9 @@ package com.playrx.live.audio
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.File
+import java.util.UUID
 
 /**
  * App-private sample library: files + manifest.
@@ -18,11 +20,8 @@ import java.io.File
  *   is re-read and each file is re-decoded (WAV fast, MediaCodec
  *   for the rest). That keeps the store simple and the manifest
  *   the single source of truth.
- * - Original BPM / key default to the project values at import
- *   time, so tempo snap starts at 1.0x and key dynamics start at
- *   0 semitones. The user edits them in the Edit panel (transpose
- *   is per pad; original BPM/key are per sample and are edited
- *   in a future pass — see docs/SAMPLE-ENGINE.md).
+ * - Import stores BPM and key estimates when the audio supports them.
+ *   Unknown source metadata stays unset until the user enters it.
  */
 object SampleStore {
     private const val DIR = "samples"
@@ -40,63 +39,45 @@ object SampleStore {
         return runCatching { SampleEngine.manifestFromJson(f.readText()) }.getOrDefault(emptyList())
     }
 
-    private fun saveManifest(context: Context, samples: List<SampleInfo>) {
-        File(dir(context), MANIFEST).writeText(SampleEngine.manifestToJson(samples))
-    }
+    private fun saveManifest(context: Context, samples: List<SampleInfo>): Boolean =
+        writeAtomically(File(dir(context), MANIFEST)) { it.writeText(SampleEngine.manifestToJson(samples)) }
 
     fun sampleFile(context: Context, info: SampleInfo): File = File(dir(context), info.fileName)
 
-    /** Delete a sample from the library: its app-private file plus
-     * its manifest entry. The user's original file on their device
-     * is untouched — PlayRX only ever copied it. */
-    fun deleteSample(context: Context, info: SampleInfo) {
-        runCatching { sampleFile(context, info).delete() }
-        saveManifest(context, loadManifest(context).filter { it.id != info.id })
+    /** Delete the app's copy of the sample and its manifest entry. */
+    @Synchronized
+    fun deleteSample(context: Context, info: SampleInfo): Boolean {
+        if (!saveManifest(context, loadManifest(context).filter { it.id != info.id })) return false
+        sampleFile(context, info).delete()
+        return true
     }
 
-    /** Replace one manifest entry (original BPM/key edits) and persist it. */
-    fun updateSampleInfo(context: Context, updated: SampleInfo) {
+    @Synchronized
+    fun updateSampleInfo(context: Context, updated: SampleInfo): Boolean =
         saveManifest(context, loadManifest(context).map { if (it.id == updated.id) updated else it })
-    }
 
-    /**
-     * Import [uri] into the library. Returns the new SampleInfo, or
-     * null if the file could not be decoded. [projectBpm] and
-     * [projectKeyMidi] become the sample's defaults (see header).
-     */
-    fun importUri(
-        context: Context,
-        uri: Uri,
-        projectBpm: Float,
-        projectKeyMidi: Int?,
-        category: SampleCategory = SampleCategory.OTHER,
-    ): SampleInfo? {
+    /** Decode, analyze and add the original file to the private library. */
+    fun importUri(context: Context, uri: Uri, category: SampleCategory): SampleInfo? {
         val bytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull() ?: return null
-        val displayName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        val displayName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+                }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "sample-${System.currentTimeMillis()}"
-        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-        val fileName = "${System.currentTimeMillis()}_$safeName"
-        val outFile = File(dir(context), fileName)
-        outFile.writeBytes(bytes)
+        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(80)
+        val fileName = "${UUID.randomUUID()}_$safeName"
+        val decoded = SampleEngine.parseWav(bytes) ?: SampleDecoder.decodeToPcm(context, uri)?.let {
+            SampleEngine.WavData(it.sampleRate, it.channels, it.frames)
+        } ?: return null
+        if (decoded.frames.isEmpty()) return null
 
-        val wav = SampleEngine.parseWav(bytes)
-        // Decoded frames + rate, from WAV or MediaCodec, for both
-        // the manifest and tempo detection below.
-        val decoded: SampleEngine.WavData = if (wav != null) {
-            wav
-        } else {
-            val d = SampleDecoder.decodeToPcm(context, uri) ?: run {
-                outFile.delete()
-                return null
-            }
-            SampleEngine.WavData(d.sampleRate, d.channels, d.frames)
-        }
-        // Autodetect tempo on import (2026-11-02). If detection
-        // finds nothing clear, fall back to the project BPM — the
-        // user can still edit it in the EDIT panel afterwards.
-        val detectedBpm = SampleEngine.detectBpm(decoded.frames, decoded.sampleRate)
+        val key = SampleEngine.detectKey(decoded.frames, decoded.sampleRate)
         val info = SampleInfo(
             id = fileName,
             name = displayName,
@@ -104,12 +85,19 @@ object SampleStore {
             sampleRate = decoded.sampleRate,
             channels = decoded.channels,
             frames = decoded.frames.size,
-            originalBpm = detectedBpm ?: projectBpm,
-            originalKeyMidi = projectKeyMidi,
+            originalBpm = SampleEngine.detectBpm(decoded.frames, decoded.sampleRate),
+            originalKeyMidi = key?.pitchClass,
             category = category,
+            originalKeyMode = key?.mode,
         )
-        val existing = loadManifest(context)
-        saveManifest(context, existing + info)
+        val file = sampleFile(context, info)
+        if (!writeAtomically(file) { it.writeBytes(bytes) }) return null
+        synchronized(this) {
+            if (!saveManifest(context, loadManifest(context) + info)) {
+                file.delete()
+                return null
+            }
+        }
         return info
     }
 

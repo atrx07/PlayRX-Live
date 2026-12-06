@@ -3,6 +3,10 @@ package com.playrx.live.ui
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.android.resources.ScreenOrientation
+import com.playrx.live.audio.PadSample
+import com.playrx.live.audio.PlayMode
+import com.playrx.live.audio.SampleCategory
+import com.playrx.live.audio.SampleInfo
 import org.junit.Rule
 import org.junit.Test
 
@@ -33,7 +37,7 @@ import org.junit.Test
  * text-only push tooling — see docs; record/review mode is the loop
  * until approved goldens are committed via web upload / direct access.)
  */
-private fun defaultState(): PlayRxState = PlayRxState()
+private fun defaultState(): PlayRxState = PlayRxState(showStartupCue = true)
 
 private fun playingState(): PlayRxState = PlayRxState(
     chordText = "C major",
@@ -70,7 +74,6 @@ private fun drumState(): PlayRxState {
         scaleName = "Minor",
         scaleOctave = 4,
         activeLoops = setOf(5),
-        samples = listOf("my-kick.wav", "bass-loop.wav"),
         steps = steps,
     )
 }
@@ -129,16 +132,20 @@ private fun samplesState(): PlayRxState {
         chordText = "C major",
         midiStatus = "PSR-SX700 connected via USB",
         selectedPanel = "SAMPLES",
-        samples = listOf("CS-FDB-80-Drum Loop 01.wav", "CS-FDB-80-Melody Loop 01-Bb.wav", "CS-FDB-80-Bass Loop 01.wav", "Kick One-Shot.wav"),
-        sampleCategories = listOf(
-            "CS-FDB-80-Drum Loop 01.wav" to "DRUM",
-            "CS-FDB-80-Melody Loop 01-Bb.wav" to "MELODY",
-            "CS-FDB-80-Bass Loop 01.wav" to "BASS",
-            "Kick One-Shot.wav" to "DRUM",
+        samples = listOf(
+            SampleInfo("drums", "Drum Loop.wav", "drums.wav", 44100, 2, 132300, 80f, null, SampleCategory.DRUM),
+            SampleInfo("melody", "Melody Loop.wav", "melody.wav", 44100, 2, 132300, 80f, 10, SampleCategory.MELODY),
+            SampleInfo("bass", "Bass Loop.wav", "bass.wav", 44100, 2, 132300, 80f, 10, SampleCategory.BASS),
+            SampleInfo("kick", "Kick One-Shot.wav", "kick.wav", 44100, 1, 8000, null, null, SampleCategory.DRUM),
         ),
-        samplesSearch = "80",
+        samplesSearch = "loop",
         samplesCategory = "All",
     )
+}
+
+private fun importSetupState(): PlayRxState {
+    val state = samplesState()
+    return state.copy(sampleSetup = PadSample(5, "melody", PlayMode.LOOP, quantizeBeats = 4f))
 }
 
 private fun fxState(): PlayRxState {
@@ -218,7 +225,6 @@ private fun editMixerState(): PlayRxState {
         // Bottom panel on EDIT: proves Edit is its own switchable
         // panel below the grid, not a side column in LOOP.
         selectedPanel = "EDIT",
-        samples = listOf("my-kick.wav", "bass-loop.wav"),
         selectedPadSampleName = "bass-loop.wav",
         samplePlayMode = "LOOP",
         sampleTranspose = 3,
@@ -289,6 +295,10 @@ class PhonePortraitScreenshotTest {
         paparazzi.snapshot { PlayRxScreen(editState(), isLandscape = false) }
     }
 
+    @Test fun importSetup() {
+        paparazzi.snapshot { PlayRxScreen(importSetupState(), isLandscape = false) }
+    }
+
     @Test fun samplesSearch() {
         paparazzi.snapshot { PlayRxScreen(samplesState(), isLandscape = false) }
     }
@@ -347,6 +357,10 @@ class PhoneLandscapeScreenshotTest {
 
     @Test fun editComplete() {
         paparazzi.snapshot { PlayRxScreen(editState(), isLandscape = true) }
+    }
+
+    @Test fun importSetup() {
+        paparazzi.snapshot { PlayRxScreen(importSetupState(), isLandscape = true) }
     }
 
     @Test fun samplesSearch() {

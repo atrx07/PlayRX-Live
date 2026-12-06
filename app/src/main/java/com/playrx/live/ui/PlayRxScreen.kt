@@ -16,8 +16,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -29,6 +35,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -44,7 +53,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,12 +115,18 @@ internal fun columnColor(col: Int): Color = when (col) {
     else -> Color(0xFF42A5F5) // FX blue
 }
 
+private val ProjectTempoRange = 60f..180f
+
+internal fun bpmText(bpm: Float): String = "%.2f".format(java.util.Locale.ROOT, bpm).trimEnd('0').trimEnd('.')
+
 @Composable
 internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) {
-    // Project settings menu (2026-11-02): everything project-wide
-    // lives here, not scattered across MIXER/FX. MIXER is now only
-    // the per-column strips; tempo, key, master volume and the
-    // defaults for newly assigned loops are here.
+    var tempoText by rememberSaveable { mutableStateOf(bpmText(state.bpm)) }
+    val focus = LocalFocusManager.current
+    val inputValid = tempoText.toFloatOrNull()?.let { it in ProjectTempoRange } == true
+    LaunchedEffect(state.bpm) {
+        if (tempoText.toFloatOrNull() != state.bpm) tempoText = bpmText(state.bpm)
+    }
     Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -119,13 +139,42 @@ internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) 
                     colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
                 ) { Text("Done") }
             }
-            Text("Tempo", color = TextMain)
-            Text("BPM: ${state.bpm.toInt()}", color = TextDim)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ConsoleButton("−1", enabled = state.bpm > ProjectTempoRange.start) {
+                    actions.onBpmChange((state.bpm - 1f).coerceIn(ProjectTempoRange))
+                    tempoText = bpmText((state.bpm - 1f).coerceIn(ProjectTempoRange))
+                }
+                TextField(
+                    value = tempoText,
+                    onValueChange = { text ->
+                        if (text.length <= 7 && text.all { it.isDigit() || it == '.' || it == ',' }) {
+                            tempoText = text.replace(',', '.')
+                            tempoText.toFloatOrNull()?.takeIf { it in ProjectTempoRange }?.let(actions.onBpmChange)
+                        }
+                    },
+                    label = { Text("BPM") },
+                    singleLine = true,
+                    isError = !inputValid && tempoText.isNotEmpty(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (inputValid) focus.clearFocus()
+                    }),
+                    modifier = Modifier.weight(1f),
+                )
+                ConsoleButton("+1", enabled = state.bpm < ProjectTempoRange.endInclusive) {
+                    actions.onBpmChange((state.bpm + 1f).coerceIn(ProjectTempoRange))
+                    tempoText = bpmText((state.bpm + 1f).coerceIn(ProjectTempoRange))
+                }
+            }
+            if (!inputValid && tempoText.isNotEmpty()) Text("Enter 60–180 BPM", color = MaterialTheme.colorScheme.error)
             Slider(
-                value = state.bpm, onValueChange = actions.onBpmChange, valueRange = 60f..180f,
+                value = state.bpm, onValueChange = actions.onBpmChange, valueRange = ProjectTempoRange,
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
             )
-            Text("Project key: ${pitchName(state.projectKeyMidi)} — melodic samples follow it, drums do not.", color = TextMain)
+            Text("Project key: ${pitchName(state.projectKeyMidi)}", color = TextMain)
             Slider(
                 value = state.projectKeyMidi.toFloat(),
                 onValueChange = { actions.onProjectKeyChange(it.toInt()) },
@@ -188,7 +237,7 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                 TextField(
                     value = state.newProjectName,
                     onValueChange = actions.onNewProjectName,
-                    label = { Text("Project name") },
+                    label = { Text(if (state.activeProjectName == null) "Project name" else "Name for a copy") },
                     singleLine = true,
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = DarkTab,
@@ -199,12 +248,13 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                         unfocusedLabelColor = TextDim,
                         cursorColor = AccentAmber,
                     ),
+                    placeholder = { state.activeProjectName?.let { Text(it) } },
                     modifier = Modifier.weight(1f),
                 )
                 Button(
                     onClick = actions.onProjectSave,
                     colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
-                ) { Text("Save") }
+                ) { Text(if (state.activeProjectName != null && state.newProjectName.isNotBlank()) "Save copy" else "Save") }
             }
             if (state.projectMessage != null) {
                 Text(state.projectMessage, style = MaterialTheme.typography.bodySmall, color = AccentAmber)
@@ -244,6 +294,9 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                 for (file in state.recordings) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(file, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1)
+                        ConsoleButton(if (state.audioPreviewId == file) "Stop take" else "Play take") {
+                            actions.onRecordingPreview(file)
+                        }
                         Button(
                             onClick = { actions.onRecordingShare(file) },
                             contentPadding = PaddingValues(4.dp),
@@ -589,7 +642,7 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                 }
                 if (state.selectedPadSampleName != null) {
                     Text(
-                        "Original BPM: ${state.sampleOriginalBpm?.toInt() ?: 0} — set this to the loop's real BPM and Snap stretches it to the project BPM. If it is left at the project BPM, Snap has nothing to stretch.",
+                        "Original BPM: ${state.sampleOriginalBpm?.let(::bpmText) ?: "Unknown"} — Snap uses this to match the project tempo.",
                         color = TextMain,
                     )
                     Slider(
@@ -619,13 +672,22 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                             Text(state.sampleTempoDetectResult, style = MaterialTheme.typography.bodySmall, color = TextDim, modifier = Modifier.weight(1f))
                         }
                     }
-                    Text("Original key: ${pitchName(state.sampleOriginalKey)} — melodic samples transpose from here to the project key.", color = TextMain)
+                    Text("Original key: ${state.sampleOriginalKey?.let(::pitchName) ?: "Unknown"} — sets the source for project-key transposition.", color = TextMain)
                     Slider(
-                        value = state.sampleOriginalKey.toFloat(),
+                        value = (state.sampleOriginalKey ?: state.projectKeyMidi).toFloat(),
                         onValueChange = { actions.onSampleOriginalKey(it.toInt()) },
                         valueRange = 0f..11f, steps = 10,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
                     )
+                    if (!SampleBank.isDrumPad(state.selectedPad)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Follow project key", Modifier.weight(1f))
+                            Switch(
+                                checked = state.sampleFollowsProjectKey,
+                                onCheckedChange = { actions.onSampleFollowKeyToggle() },
+                            )
+                        }
+                    }
                     Text("Loop start: ${if (state.sampleQuantizeBeats == 0f) "Immediate" else if (state.sampleQuantizeBeats == 1f) "Next beat" else "Next bar"} — a loop tapped mid-bar waits for this boundary, so you never have to time the tap.", color = TextMain)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((label, q) in listOf("Off" to 0f, "Beat" to 1f, "Bar" to 4f)) {
@@ -708,132 +770,14 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                 Text(
                     "Snap = tempo-stretch to project BPM, pitch kept. " +
                         "Cut = start/end snap to the 16th grid at project BPM. " +
-                        "Changing the project key transposes melodic samples.",
+                        "Follow project key transposes melodic samples with a source key.",
                     style = MaterialTheme.typography.bodySmall, color = TextDim,
                 )
             }
             "FX" -> {
                 FxPanel(state, actions)
             }
-            "SAMPLES" -> {
-                Text(
-                    "Samples / Collection — your own files only. Import a " +
-                        "WAV, OGG, MP3 or AAC you own; it is copied into " +
-                        "app-private storage and saved in PlayRX's own manifest. " +
-                        "No copied packs, ever.",
-                    style = MaterialTheme.typography.bodySmall, color = TextDim,
-                )
-                Button(
-                    onClick = actions.onImportSample,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
-                ) {
-                    Text("Import sample…")
-                }
-                if (state.sampleImportError != null) {
-                    Text(state.sampleImportError, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF6B6B))
-                }
-                // Search + category filter (2026-11-08): the
-                // collection grows past a flat list quickly.
-                TextField(
-                    value = state.samplesSearch,
-                    onValueChange = actions.onSamplesSearch,
-                    label = { Text("Search samples") },
-                    singleLine = true,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = DarkTab,
-                        unfocusedContainerColor = DarkTab,
-                        focusedTextColor = TextMain,
-                        unfocusedTextColor = TextMain,
-                        focusedLabelColor = TextDim,
-                        unfocusedLabelColor = TextDim,
-                        cursorColor = AccentAmber,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    for (cat in listOf("All", "DRUM", "BASS", "MELODY", "PAD", "VOX", "FX")) {
-                        val sel = state.samplesCategory == cat
-                        Button(
-                            onClick = { actions.onSamplesCategory(cat) },
-                            contentPadding = PaddingValues(4.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (sel) AccentAmber else DarkTab,
-                                contentColor = if (sel) Color.Black else TextDim,
-                            ),
-                        ) { Text(cat, fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                    }
-                }
-                val categoryOf = { name: String ->
-                    state.sampleCategories.firstOrNull { it.first == name }?.second ?: "OTHER"
-                }
-                val query = state.samplesSearch.trim()
-                val filtered = state.samples.filter { name ->
-                    (query.isEmpty() || name.contains(query, ignoreCase = true)) &&
-                        (state.samplesCategory == "All" || categoryOf(name) == state.samplesCategory)
-                }
-                // Suggested for the selected pad: same-category
-                // samples first — the closest thing to Remixlive's
-                // "replace this pad" recommendation without an AI
-                // model. Only shown when the pad has no sample yet
-                // or the list is unfiltered.
-                val padCategory = when (SampleBank.columnOf(state.selectedPad)) {
-                    0, 1, 2 -> "DRUM"
-                    3 -> "BASS"
-                    4 -> "MELODY"
-                    5 -> "PAD"
-                    6 -> "VOX"
-                    else -> "FX"
-                }
-                val suggested = filtered.filter { categoryOf(it) == padCategory }.take(3)
-                if (suggested.isNotEmpty() && query.isEmpty()) {
-                    Text(
-                        "Suggested for ${SampleBank.PAD_NAMES[state.selectedPad]} ($padCategory):",
-                        style = MaterialTheme.typography.bodySmall, color = TextDim,
-                    )
-                    for (name in suggested) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(name, modifier = Modifier.weight(1f), color = TextMain, maxLines = 1)
-                            Button(
-                                onClick = { actions.onAssignSample(name) },
-                                contentPadding = PaddingValues(4.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
-                            ) {
-                                Text("Assign")
-                            }
-                        }
-                    }
-                }
-                if (filtered.isEmpty()) {
-                    Text(
-                        if (state.samples.isEmpty()) "No samples yet." else "Nothing matches.",
-                        style = MaterialTheme.typography.bodySmall, color = TextDim,
-                    )
-                } else {
-                    for (name in filtered) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(name, modifier = Modifier.weight(1f), color = TextMain, maxLines = 1)
-                            Button(
-                                onClick = { actions.onAssignSample(name) },
-                                contentPadding = PaddingValues(4.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-                            ) {
-                                Text("Assign")
-                            }
-                            Button(
-                                onClick = { actions.onDeleteSample(name) },
-                                contentPadding = PaddingValues(4.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = Color(0xFFFF6B6B)),
-                            ) {
-                                Text("Delete")
-                            }
-                        }
-                    }
-                    Text(
-                        "Delete removes a sample from PlayRX's library only — your original file on the device is untouched. Any pad using it goes back to the built-in synth.",
-                        style = MaterialTheme.typography.bodySmall, color = TextDim,
-                    )
-                }
-            }
+            "SAMPLES" -> SamplesPanel(state, actions)
             else -> {
                 // MIXER: inner tabs Volumes / Eq Filter (2026-11-02
                 // Volumes; 2026-11-08 Eq Filter = per-column one-pole
@@ -1026,11 +970,9 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
                 colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
             ) { Text("+ New") }
         }
-        Text(
-            "With ● Rec on, pad taps in LOOP / DRUM quantize into the selected sequence. " +
-                "Tap a step to toggle it and edit its detail below.",
-            style = MaterialTheme.typography.bodySmall, color = TextDim,
-        )
+        if (state.isRecording) {
+            Text("LOOP and DRUM taps record into this sequence.", style = MaterialTheme.typography.bodySmall, color = TextDim)
+        }
         for ((id, name, count) in state.sequences) {
             val sel = id == state.selectedSequenceId
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1069,10 +1011,29 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
                 modifier = Modifier.weight(1f),
             )
         }
-        Text(
-            "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}",
-            style = MaterialTheme.typography.bodySmall, color = TextDim,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}",
+                style = MaterialTheme.typography.bodySmall, color = TextDim,
+                modifier = Modifier.weight(1f),
+            )
+            Box {
+                var choosingStep by remember { mutableStateOf(false) }
+                ConsoleButton("Edit step…") { choosingStep = true }
+                DropdownMenu(expanded = choosingStep, onDismissRequest = { choosingStep = false }) {
+                    for (step in 0 until 16) {
+                        val on = state.steps[state.selectedPad][step]
+                        DropdownMenuItem(
+                            text = { Text("Step ${step + 1} · ${if (on) "On" else "Off"}") },
+                            onClick = {
+                                choosingStep = false
+                                actions.onStepSelect(step)
+                            },
+                        )
+                    }
+                }
+            }
+        }
         val padsWithSteps = (listOf(state.selectedPad) +
             state.steps.indices.filter { pad -> state.steps[pad].any { it } })
             .distinct().sorted()
@@ -1092,82 +1053,93 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
                 ) { Text(SampleBank.PAD_NAMES[pad], fontSize = 10.sp, maxLines = 1, softWrap = false) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
-            for (step in 0 until 16) {
-                val on = state.steps[state.selectedPad][step]
-                val isCurrent = state.currentStep == step && state.isPlaying
-                val isDetail = state.selectedStep == step
-                Button(
-                    onClick = {
-                        actions.onStepToggle(state.selectedPad, step)
-                        actions.onStepSelect(step)
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(0.dp),
-                    border = when {
-                        isDetail -> BorderStroke(2.dp, AccentAmber)
-                        isCurrent && on -> BorderStroke(2.dp, Color.Black)
-                        isCurrent -> BorderStroke(2.dp, Color.White)
-                        on -> BorderStroke(1.dp, Color.Black.copy(alpha = 0.35f))
-                        else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (on) PlayingTeal else DarkTab,
-                        contentColor = if (on) Color.Black else TextDim,
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text((step + 1).toString(), fontSize = 9.sp, maxLines = 1, softWrap = false)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth >= 760.dp) 16 else 8
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                (0 until 16).chunked(columns).forEach { steps ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (step in steps) {
+                            val on = state.steps[state.selectedPad][step]
+                            val current = state.currentStep == step && state.isPlaying
+                            Button(
+                                onClick = { actions.onStepToggle(state.selectedPad, step) },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(0.dp),
+                                border = BorderStroke(
+                                    1.dp, if (current) AccentAmber else Color.White.copy(alpha = 0.15f),
+                                ),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (on) PlayingTeal else DarkTab,
+                                    contentColor = if (on) Color.Black else TextDim,
+                                ),
+                                modifier = Modifier.weight(1f).semantics { stateDescription = if (on) "On" else "Off" },
+                            ) {
+                                Text((step + 1).toString(), fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
-        }
-        if (state.selectedStep >= 0) {
-            Text(
-                "Step ${state.selectedStep + 1} — ${SampleBank.PAD_NAMES[state.selectedPad]}",
-                color = TextMain,
-            )
-            Text("Velocity: ${(state.stepVelocity * 100).toInt()}%", color = TextMain)
-            Slider(
-                value = state.stepVelocity, onValueChange = actions.onStepCellVelocity, valueRange = 0.05f..1f,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-            )
-            Text("Offset: ${"%.2f".format(state.stepOffset)} beats (early ← → late)", color = TextMain)
-            Slider(
-                value = state.stepOffset, onValueChange = actions.onStepCellOffset, valueRange = -0.25f..0.25f,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-            )
-            Text("Duration: ${"%.2f".format(state.stepDuration)} beats", color = TextMain)
-            Slider(
-                value = state.stepDuration, onValueChange = actions.onStepCellDuration, valueRange = 0.0625f..1f,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Roll:", color = TextMain)
-                for (roll in listOf(1, 2, 4)) {
-                    val sel = state.stepRoll == roll
-                    Button(
-                        onClick = { actions.onStepCellRoll(roll) },
-                        contentPadding = PaddingValues(4.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (sel) AccentAmber else DarkTab,
-                            contentColor = if (sel) Color.Black else TextMain,
-                        ),
-                    ) { Text("x$roll") }
-                }
-            }
-            Text("Pitch: ${state.stepPitch} semitones (synth pads; imported samples keep their own transpose)", color = TextMain)
-            Slider(
-                value = state.stepPitch.toFloat(), onValueChange = { actions.onStepCellPitch(it.toInt()) },
-                valueRange = -12f..12f, steps = 23,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-            )
-        } else {
-            Text(
-                "Tap a step to edit its velocity, timing, duration, roll and pitch.",
-                style = MaterialTheme.typography.bodySmall, color = TextDim,
-            )
         }
     }
+    if (state.selectedStep in 0..15) StepEditor(state, actions)
+}
+
+@Composable
+private fun StepEditor(state: PlayRxState, actions: PlayRxActions) {
+    val step = state.selectedStep
+    val dismiss = { actions.onStepSelect(-1) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Step ${step + 1} · ${SampleBank.PAD_NAMES[state.selectedPad]}") },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hit", Modifier.weight(1f))
+                    Switch(
+                        checked = state.steps[state.selectedPad][step],
+                        onCheckedChange = { actions.onStepToggle(state.selectedPad, step) },
+                    )
+                }
+                Text("Velocity: ${(state.stepVelocity * 100).toInt()}%", color = TextMain)
+                Slider(
+                    value = state.stepVelocity, onValueChange = actions.onStepCellVelocity, valueRange = 0.05f..1f,
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
+                )
+                Text("Offset: ${"%.2f".format(state.stepOffset)} beats (early ← → late)", color = TextMain)
+                Slider(
+                    value = state.stepOffset, onValueChange = actions.onStepCellOffset, valueRange = -0.25f..0.25f,
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
+                )
+                Text("Duration: ${"%.2f".format(state.stepDuration)} beats", color = TextMain)
+                Slider(
+                    value = state.stepDuration, onValueChange = actions.onStepCellDuration, valueRange = 0.0625f..1f,
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Roll:", color = TextMain)
+                    for (roll in listOf(1, 2, 4)) {
+                        val sel = state.stepRoll == roll
+                        Button(
+                            onClick = { actions.onStepCellRoll(roll) },
+                            contentPadding = PaddingValues(4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (sel) AccentAmber else DarkTab,
+                                contentColor = if (sel) Color.Black else TextMain,
+                            ),
+                        ) { Text("x$roll") }
+                    }
+                }
+                Text("Pitch: ${state.stepPitch} semitones (synth pads; imported samples keep their own transpose)", color = TextMain)
+                Slider(
+                    value = state.stepPitch.toFloat(), onValueChange = { actions.onStepCellPitch(it.toInt()) },
+                    valueRange = -12f..12f, steps = 23,
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
+                )
+            }
+        },
+    )
 }
 
 @Composable

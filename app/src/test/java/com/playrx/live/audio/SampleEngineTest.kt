@@ -121,11 +121,14 @@ class SampleEngineTest {
 
     @Test
     fun manifestRoundTrip() {
-        val samples = listOf(info(), info(bpm = null, key = null, cat = SampleCategory.DRUM).copy(id = "id2", name = "kick.wav"))
+        val samples = listOf(
+            info().copy(name = "Chords {take 1}.wav", originalKeyMode = KeyMode.MINOR),
+            info(bpm = null, key = null, cat = SampleCategory.DRUM).copy(id = "id2", name = "kick.wav"),
+        )
         val json = SampleEngine.manifestToJson(samples)
         val back = SampleEngine.manifestFromJson(json)
         assertEquals(2, back.size)
-        assertEquals("test.wav", back[0].name)
+        assertEquals(samples[0], back[0])
         assertEquals(null, back[1].originalBpm)
         assertEquals(SampleCategory.DRUM, back[1].category)
     }
@@ -191,10 +194,37 @@ class SampleEngineTest {
         // so every repeat lands on a bar.
         val input = SampleEngine.sineTone(440.0, 1.0)
         val out = SampleEngine.renderPadSample(
-            input, assignment().copy(playMode = PlayMode.LOOP, snapToTempo = false),
+            input, assignment().copy(playMode = PlayMode.LOOP, snapToTempo = true),
             info(), 120f, 0
         )
         assertTrue("out ${out.size} should be near 88200", kotlin.math.abs(out.size - 88200) < 2000)
+    }
+
+    @Test
+    fun render_loopKeepsSourceLengthWithSyncOffOrUnknownTempo() {
+        val input = SampleEngine.sineTone(440.0, 0.73)
+        val loop = assignment().copy(playMode = PlayMode.LOOP)
+        val unsynced = SampleEngine.renderPadSample(input, loop.copy(snapToTempo = false), info(), 140f, 0)
+        val unknown = SampleEngine.renderPadSample(input, loop, info(bpm = null), 140f, 0)
+        assertEquals(input.size, unsynced.size)
+        assertEquals(input.size, unknown.size)
+        org.junit.Assert.assertArrayEquals(unsynced, unknown, 0f)
+        org.junit.Assert.assertArrayEquals(input.copyOfRange(256, input.size - 256), unsynced.copyOfRange(256, input.size - 256), 0f)
+    }
+
+    @Test
+    fun detectKeyEstimatesTonalSamplesAndLeavesUnclearAudioUnknown() {
+        fun triad(vararg hz: Double): FloatArray {
+            val tones = hz.map { SampleEngine.sineTone(it, 2.0) }
+            return FloatArray(88200) { index -> tones.map { it[index] }.average().toFloat() }
+        }
+        val major = triad(130.81, 164.81, 196.0)
+        val minor = triad(146.83, 174.61, 220.0)
+        assertEquals(DetectedKey(0, KeyMode.MAJOR), SampleEngine.detectKey(major, 44100))
+        assertEquals(DetectedKey(2, KeyMode.MINOR), SampleEngine.detectKey(minor, 44100))
+        assertNull(SampleEngine.detectKey(FloatArray(88200), 44100))
+        assertNull(SampleEngine.detectKey(SampleEngine.sineTone(440.0, 2.0), 44100))
+        assertNull(SampleEngine.detectKey(clickTrack(120f, 4.0), 44100))
     }
 
     private fun clickTrack(bpm: Float, seconds: Double, sampleRate: Int = 44100): FloatArray {
@@ -401,12 +431,12 @@ class SampleEngineTest {
             info(), 120f, 0,
         )
         assertTrue("repeat x2 length ${out.size} should be ~44100", abs(out.size - 44100) <= 100)
-        // LOOP pads ignore repeat: they snap to whole bars instead.
+        // LOOP pads repeat live and keep the original length when sync is off.
         val loop = SampleEngine.renderPadSample(
             input, assignment().copy(playMode = PlayMode.LOOP, repeatCount = 3, snapToTempo = false),
             info(), 120f, 0,
         )
-        assertTrue("loop length ${loop.size} should be ~88200 (1 bar)", abs(loop.size - 88200) <= 3000)
+        assertEquals(input.size, loop.size)
     }
 
     @Test

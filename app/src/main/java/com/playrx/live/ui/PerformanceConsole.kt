@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleBank
 import kotlin.math.roundToInt
 
@@ -68,6 +69,7 @@ private val Workspaces = listOf("LOOP", "SEQ", "DRUM", "SONG")
 private val Tools = listOf("EDIT" to "Edit", "MIXER" to "Mixer", "FX" to "FX", "SAMPLES" to "Samples")
 private val ControlShape = RoundedCornerShape(9.dp)
 private const val PADS_PER_BANK = 16
+private val StarterLoopPad = SampleBank.PAD_NAMES.indexOf("Pad 1")
 
 internal val PadBanks = (0 until SampleBank.PAD_COUNT).chunked(PADS_PER_BANK)
 
@@ -86,8 +88,13 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
         ConsoleHeader(state, actions)
         HorizontalDivider(color = DarkTab)
 
+        state.savedTake?.let { SavedTakeBar(it, state.audioPreviewId == it, actions) }
+
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            val setup = state.sampleSetup
+            val sample = setup?.let { pending -> state.samples.firstOrNull { it.id == pending.sampleId } }
             when {
+                setup != null && sample != null -> SampleSetupScreen(state, actions, setup, sample)
                 state.showProjects -> ProjectsOverlay(state, actions)
                 state.showProjectSettings -> ProjectSettingsOverlay(state, actions)
                 else -> ConsoleWorkspace(state, actions, isLandscape)
@@ -98,7 +105,24 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            Row(
+                modifier = Modifier.weight(1.3f).clickable(role = Role.Button, onClickLabel = "Projects") {
+                    actions.onProjectsToggle()
+                },
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    state.activeProjectName ?: "Untitled",
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 11.sp,
+                )
+                Text(if (state.projectHasChanges) "Unsaved" else "Saved", color = TextDim, fontSize = 11.sp, maxLines = 1)
+            }
             Text(
                 state.midiStatus,
                 color = TextDim,
@@ -111,11 +135,25 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
                 state.chordText,
                 color = TextMain,
                 fontSize = 11.sp,
+                modifier = Modifier.weight(0.75f, fill = false),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
         }
+    }
+}
+
+@Composable
+private fun SavedTakeBar(file: String, playing: Boolean, actions: PlayRxActions) {
+    Row(
+        Modifier.fillMaxWidth().background(DarkPanel).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Saved stereo WAV", color = PlayingTeal, modifier = Modifier.weight(1f), fontSize = 12.sp)
+        ConsoleButton(if (playing) "Stop take" else "Play take") { actions.onRecordingPreview(file) }
+        ConsoleButton("Share") { actions.onRecordingShare(file) }
+        ConsoleButton("Dismiss take") { actions.onDismissSavedTake() }
     }
 }
 
@@ -185,7 +223,7 @@ private fun TempoControl(state: PlayRxState, modifier: Modifier, onClick: () -> 
         colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
         modifier = modifier.heightIn(min = 48.dp).semantics {
             contentDescription = "Tempo and project settings"
-            stateDescription = "$bpm beats per minute, bar ${state.transportBar}, beat ${state.transportBeat}"
+            stateDescription = "${bpmText(state.bpm)} beats per minute, bar ${state.transportBar}, beat ${state.transportBeat}"
         },
     ) {
         BoxWithConstraints(Modifier.clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
@@ -317,7 +355,7 @@ private fun ConsoleMenu(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun ConsoleButton(
+internal fun ConsoleButton(
     label: String,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
@@ -340,9 +378,16 @@ private fun ConsoleButton(
 }
 
 @Composable
-private fun ChoiceButton(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun ChoiceButton(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     Button(
         onClick = onClick,
+        enabled = enabled,
         shape = ControlShape,
         contentPadding = PaddingValues(horizontal = 4.dp),
         colors = ButtonDefaults.buttonColors(
@@ -415,26 +460,31 @@ private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, 
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (panel == "EDIT" || panel == "SAMPLES") PadSelector(state, actions)
+            if (panel == "EDIT" || panel == "SAMPLES") {
+                PadSelector(state.selectedPad, prefix = "Pad: ", onSelect = actions.onPadSelect)
+            }
             ConsoleButton("Close") { actions.onPanelSelect(null) }
         }
         HorizontalDivider(color = DarkTab)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            if (panel == "EDIT" || panel == "SAMPLES") {
+                Box(Modifier.padding(horizontal = 12.dp)) { SampleImportFeedback(state) }
+            }
             BottomPanel(state, actions, Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-private fun PadSelector(state: PlayRxState, actions: PlayRxActions) {
+internal fun PadSelector(pad: Int, prefix: String = "", enabled: Boolean = true, onSelect: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        ConsoleButton(SampleBank.PAD_NAMES[state.selectedPad]) { expanded = true }
+        ConsoleButton(prefix + SampleBank.PAD_NAMES[pad], enabled = enabled) { expanded = true }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             SampleBank.PAD_NAMES.forEachIndexed { pad, name ->
                 DropdownMenuItem(text = { Text(name) }, onClick = {
                     expanded = false
-                    actions.onPadSelect(pad)
+                    onSelect(pad)
                 })
             }
         }
@@ -447,6 +497,21 @@ private fun WorkspaceContent(state: PlayRxState, actions: PlayRxActions, isLands
         "LOOP" -> BoxWithConstraints(modifier.fillMaxSize()) {
             val fullGrid = maxWidth >= (if (isLandscape) 440.dp else 600.dp)
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val sequenceHasHits = state.sequences.any { it.first == state.selectedSequenceId && it.third > 0 }
+                if (state.isPlaying && state.activeLoops.isEmpty() && state.heldGatePads.isEmpty() && !sequenceHasHits) {
+                    Text("No clips playing", color = TextDim, fontSize = 12.sp)
+                }
+                if (state.showStartupCue && state.selectedPanel == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ConsoleButton("Try Pad 1", highlighted = true) { actions.onPadClick(StarterLoopPad) }
+                        Text("Start a built-in loop", Modifier.weight(1f), color = TextDim, fontSize = 12.sp)
+                        ConsoleButton("Hide hint", onClick = actions.onDismissStartupCue)
+                    }
+                }
                 if (!fullGrid) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         BankButtons(state.loopBank, actions.onLoopBankSelect)
@@ -534,6 +599,11 @@ private fun PerformancePad(
     val armed = pad in state.armedLoops
     val playing = pad in state.activeLoops || pad in state.heldGatePads
     val chosen = state.selectedPad == pad
+    val mode = when {
+        state.selectedTab == "DRUM" -> PlayMode.ONE_SHOT
+        pad in state.gatePads -> PlayMode.GATE
+        else -> state.padPlayModes[pad] ?: if (SampleBank.isLoopPad(pad)) PlayMode.LOOP else PlayMode.ONE_SHOT
+    }
     val color = columnColor(SampleBank.columnOf(pad))
     val status = when {
         armed -> "Queued"
@@ -586,7 +656,7 @@ private fun PerformancePad(
             .then(press)
             .semantics {
                 selected = chosen
-                if (status != null) stateDescription = status
+                stateDescription = status ?: mode.label()
             },
     ) {
         Box(
@@ -610,17 +680,16 @@ private fun PerformancePad(
                 maxLines = if (compact) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val detail = status ?: state.padSampleNames[pad]
-            if (detail != null) {
-                Text(
-                    detail,
-                    color = if (armed) AccentAmber else if (playing) PlayingTeal else TextDim,
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            val sample = state.padSampleNames[pad]
+            val detail = status ?: if (sample == null) mode.label() else "${mode.label()} · $sample"
+            Text(
+                detail,
+                color = if (armed) AccentAmber else if (playing) PlayingTeal else TextDim,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

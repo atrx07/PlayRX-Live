@@ -46,6 +46,18 @@ class ProjectExportTest {
     }
 
     @Test
+    fun updatingActiveProjectKeepsItsNameAndPreviousSaveOnFailure() {
+        val dir = files.newFolder()
+        val name = checkNotNull(ProjectStore.save(dir, "First Set", ::project))
+        assertTrue(ProjectStore.saveCurrent(dir, name) { project(it).copy(bpm = 127f) })
+        val saved = File(dir, "$name.json").readText()
+        assertEquals(127f, checkNotNull(ProjectFile.fromJson(saved)).bpm, 0f)
+        assertFalse(ProjectStore.saveCurrent(dir, name) { error("Could not serialize project") })
+        assertEquals(saved, File(dir, "$name.json").readText())
+        assertEquals(1, dir.listFiles()!!.size)
+    }
+
+    @Test
     fun projectLoadReplacesPadAssignmentsAndFallsBackForMissingSamples() {
         val engine = PlaybackEngine()
         val raw = FloatArray(4096) { 0.3f }
@@ -78,11 +90,20 @@ class ProjectExportTest {
     fun masterTakeSurvivesFailedExportAndSameSecondExportsHaveUniqueNames() {
         val engine = PlaybackEngine()
         engine.setRecordMode(RecordMode.MASTER)
+        val source = FloatArray(8820) { 0.5f }
+        val info = SampleInfo("panned", "panned.wav", "panned.wav", 44100, 1, source.size, null, null, SampleCategory.DRUM)
+        engine.assignImportedSample(0, source, PadSample(0, info.id, pan = -1f), info)
         engine.triggerOneShot(0)
-        repeat(9) { engine.renderBlock(ShortArray(1024)) }
+        val liveOutput = ShortArray(9 * 1024)
+        repeat(9) { block ->
+            val output = ShortArray(1024)
+            engine.renderBlock(output)
+            output.copyInto(liveOutput, block * output.size)
+        }
         val capture = checkNotNull(engine.finishMasterRecording())
         assertEquals(9 * 512, capture.frames)
-        assertTrue(capture.samples.take(capture.frames).any { it != 0.toShort() })
+        assertTrue(liveOutput[0] != liveOutput[1])
+        org.junit.Assert.assertArrayEquals(liveOutput, capture.samples.copyOf(capture.frames * 2))
 
         val dir = files.newFolder()
         val name = "master-20261206-120000"
@@ -95,6 +116,12 @@ class ProjectExportTest {
         val second = checkNotNull(WavWriter.saveMasterRecording(dir, name, retry))
         assertTrue(first != second)
         assertEquals(capture.frames, WavWriter.readInfo(first)?.frames)
+        assertEquals(2, WavWriter.readInfo(first)?.channels)
+        val pcm = java.nio.ByteBuffer.wrap(first.readBytes(), 44, liveOutput.size * 2)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val exported = ShortArray(liveOutput.size)
+        pcm.get(exported)
+        org.junit.Assert.assertArrayEquals(liveOutput, exported)
         assertEquals(capture.frames, WavWriter.readInfo(second)?.frames)
     }
 

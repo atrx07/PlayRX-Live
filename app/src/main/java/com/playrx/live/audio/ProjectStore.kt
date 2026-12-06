@@ -218,15 +218,24 @@ object ProjectStore {
                 base.take(MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix
             }
         }.first { !File(directory, "$it.json").exists() }
-        val file = File(directory, "$name.json")
-        val saved = writeAtomically(file) { temp ->
-            val json = ProjectFile.toJson(data(name))
-            FileOutputStream(temp).use { out ->
-                out.write(json.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
-            }
+        return name.takeIf { writeProject(File(directory, "$name.json"), name, data) }
+    }
+
+    @Synchronized
+    internal fun saveCurrent(directory: File, name: String, data: (String) -> ProjectData): Boolean {
+        val file = projectFile(directory, name)
+        return file.isFile && writeProject(file, name, data)
+    }
+
+    fun saveCurrent(context: android.content.Context, name: String, data: (String) -> ProjectData): Boolean =
+        saveCurrent(dir(context), name, data)
+
+    private fun writeProject(file: File, name: String, data: (String) -> ProjectData): Boolean = writeAtomically(file) { temp ->
+        val json = ProjectFile.toJson(data(name))
+        FileOutputStream(temp).use { out ->
+            out.write(json.toByteArray(Charsets.UTF_8))
+            out.fd.sync()
         }
-        return name.takeIf { saved }
     }
 
     fun load(context: android.content.Context, name: String): String? {

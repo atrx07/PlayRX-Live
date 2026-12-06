@@ -31,15 +31,11 @@ import kotlin.math.sin
  *   the in-key delta from their original key to the new project
  *   key, so they stay in key. Drum samples are exempt — a kick
  *   does not transpose with the key, in Remixlive or here.
- *   Follow-project-key can be turned off per pad in the future;
- *   v1 applies it to every melodic sample, which is the honest
- *   default, and drums are always exempt.
+ *   Per-pad Follow project key controls whether a known source key
+ *   participates in transposition. Drum pads are exempt.
  * - Play modes: LOOP (repeat while active), ONE_SHOT (fire once),
- *   GATE (play while held — the mixer supports release via
- *   [PlaybackEngine.releasePad]; the UI's tap button treats GATE
- *   as ONE_SHOT for now, see docs/SAMPLE-ENGINE.md).
- * - Per-pad: gain, pan (mono mix only in v1 — pan is stored and
- *   applied when the mixer goes stereo, see docs), one-pole
+ *   GATE (play while held).
+ * - Per-pad: gain, stereo pan, one-pole
  *   low-pass filter, reverse, fade in/out, quantize (launch
  *   snapped to the next quantize boundary, in beats).
  *
@@ -55,6 +51,10 @@ import kotlin.math.sin
  */
 
 enum class PlayMode { LOOP, ONE_SHOT, GATE }
+
+enum class KeyMode { MAJOR, MINOR }
+
+data class DetectedKey(val pitchClass: Int, val mode: KeyMode)
 
 enum class SampleCategory {
     DRUM, BASS, MELODY, PAD, VOX, FX, OTHER;
@@ -74,6 +74,7 @@ data class SampleInfo(
     val originalBpm: Float?,
     val originalKeyMidi: Int?,
     val category: SampleCategory,
+    val originalKeyMode: KeyMode? = null,
 ) {
     val durationSeconds: Float
         get() = if (sampleRate > 0) frames.toFloat() / sampleRate else 0f
@@ -392,7 +393,8 @@ object SampleEngine {
      *   44100 Hz, so grid/bar math below is in output frames.
      * - Bar-length snap for LOOP pads: after tempo stretch, the
      *   buffer is stretched again to the nearest whole number of
-     *   bars at the project BPM (min 1 bar). Without it a loop
+     *   bars at the project BPM (min 1 bar) when tempo sync is enabled
+     *   and source BPM is known. Without sync a loop
      *   whose length is not a bar multiple drifts a little further
      *   out of phase on every repeat, even if it starts on a bar.
      */
@@ -470,7 +472,9 @@ object SampleEngine {
         // length after the tempo stretch, round it to whole bars,
         // and stretch once to that length instead of twice.
         val grain = if (info.category == SampleCategory.DRUM) 1024 else 2048
-        if (assignment.playMode == PlayMode.LOOP && projectBpm > 0f && buf.size > 4096) {
+        if (assignment.playMode == PlayMode.LOOP && assignment.snapToTempo &&
+            (info.originalBpm ?: 0f) > 0f && projectBpm > 0f && buf.size > 4096
+        ) {
             val afterTempo = (buf.size / stretchRate).toInt()
             val barFrames = gridFrames(outRate, projectBpm, 4f)
             if (barFrames > 0) {
@@ -758,6 +762,74 @@ object SampleEngine {
         return env
     }
 
+    /**
+     * Estimate major/minor key from spectral peaks spread across the clip.
+     * Ignore weak, broadband and ambiguous results so a drum hit or a
+     * single note does not become a source key for automatic transposition.
+     */
+    fun detectKey(frames: FloatArray, sampleRate: Int): DetectedKey? {
+        val size = 16384
+        if (sampleRate < 8000 || frames.size < sampleRate / 3) return null
+        val windowSize = minOf(size, frames.size)
+        val window = DoubleArray(windowSize) { 0.5 - 0.5 * kotlin.math.cos(2 * PI * it / (windowSize - 1)) }
+        val re = DoubleArray(size)
+        val im = DoubleArray(size)
+        val magnitude = DoubleArray(size / 2)
+        val chroma = DoubleArray(12)
+        val windows = (1 + (frames.size - windowSize) / (windowSize / 2)).coerceAtMost(16)
+        val firstBin = (65.0 * size / sampleRate).toInt().coerceAtLeast(2)
+        val lastBin = minOf((2200.0 * size / sampleRate).toInt(), magnitude.lastIndex - 1)
+        for (index in 0 until windows) {
+            val start = if (windows == 1) 0 else ((frames.size - windowSize).toLong() * index / (windows - 1)).toInt()
+            re.fill(0.0)
+            im.fill(0.0)
+            for (i in 0 until windowSize) re[i] = frames[start + i] * window[i]
+            fft(re, im)
+            for (bin in firstBin - 1..lastBin + 1) {
+                magnitude[bin] = kotlin.math.hypot(re[bin], im[bin])
+            }
+            val peak = (firstBin..lastBin).maxOfOrNull { magnitude[it] } ?: continue
+            if (peak < 0.01) continue
+            val mean = (firstBin..lastBin).sumOf { magnitude[it] } / (lastBin - firstBin + 1)
+            if (peak < 8 * mean) continue
+            for (bin in firstBin..lastBin) {
+                val center = magnitude[bin]
+                val left = magnitude[bin - 1]
+                val right = magnitude[bin + 1]
+                if (center < 0.15 * peak || center <= left || center <= right) continue
+                val offset = 0.5 * (left - right) / (left - 2 * center + right)
+                val hz = (bin + offset) * sampleRate / size
+                val note = (69 + 12 * kotlin.math.log2(hz / 440.0)).roundToInt()
+                val interpolatedPeak = center - 0.25 * (left - right) * offset
+                chroma[note.mod(12)] += kotlin.math.sqrt(interpolatedPeak)
+            }
+        }
+        val strongest = chroma.maxOrNull() ?: return null
+        if (strongest == 0.0 || chroma.count { it >= strongest * 0.12 } < 3) return null
+
+        // Krumhansl–Schmuckler key profiles, compared with Pearson correlation.
+        val profiles = mapOf(
+            KeyMode.MAJOR to doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88),
+            KeyMode.MINOR to doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17),
+        )
+        val mean = chroma.average()
+        val norm = kotlin.math.sqrt(chroma.sumOf { (it - mean) * (it - mean) })
+        if (norm == 0.0) return null
+        val scores = profiles.flatMap { (mode, profile) ->
+            val profileMean = profile.average()
+            val centered = profile.map { it - profileMean }
+            val profileNorm = kotlin.math.sqrt(centered.sumOf { it * it })
+            (0 until 12).map { root ->
+                val score = centered.indices.sumOf { degree ->
+                    centered[degree] * (chroma[(root + degree) % 12] - mean)
+                } / (norm * profileNorm)
+                DetectedKey(root, mode) to score
+            }
+        }.sortedByDescending { it.second }
+        val (key, score) = scores.first()
+        return key.takeIf { score >= 0.7 && score - scores[1].second >= 0.06 }
+    }
+
     /** Iterative radix-2 FFT, in place on [re]/[im]. Size must be a power of two. */
     private fun fft(re: DoubleArray, im: DoubleArray) {
         val n = re.size
@@ -916,6 +988,7 @@ object SampleEngine {
             sb.append("\"frames\":${s.frames},")
             sb.append("\"originalBpm\":${s.originalBpm?.toString() ?: "null"},")
             sb.append("\"originalKeyMidi\":${s.originalKeyMidi?.toString() ?: "null"},")
+            s.originalKeyMode?.let { sb.append("\"originalKeyMode\":\"${it.name}\",") }
             sb.append("\"category\":\"${s.category.name}\"")
             sb.append("}")
         }
@@ -950,7 +1023,19 @@ object SampleEngine {
         val out = mutableListOf<SampleInfo>()
         var depth = 0
         var start = -1
+        var quoted = false
+        var escaped = false
         for (i in json.indices) {
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (json[i] == '\\') escaped = true
+                else if (json[i] == '"') quoted = false
+                continue
+            }
+            if (json[i] == '"') {
+                quoted = true
+                continue
+            }
             when (json[i]) {
                 '{' -> { if (depth == 0) start = i; depth++ }
                 '}' -> {
@@ -971,6 +1056,7 @@ object SampleEngine {
                                 jsonFloatOrNull(obj, "originalBpm"),
                                 jsonIntOrNull(obj, "originalKeyMidi"),
                                 cat,
+                                KeyMode.entries.firstOrNull { it.name == jsonString(obj, "originalKeyMode") },
                             )
                         )
                         start = -1

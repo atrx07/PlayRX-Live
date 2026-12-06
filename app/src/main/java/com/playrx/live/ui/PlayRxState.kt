@@ -1,6 +1,9 @@
 package com.playrx.live.ui
 
+import com.playrx.live.audio.PadSample
+import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleBank
+import com.playrx.live.audio.SampleInfo
 
 /**
  * All state the PlayRX screen renders, as plain data.
@@ -11,9 +14,10 @@ import com.playrx.live.audio.SampleBank
  * and no MIDI device.
  */
 data class PlayRxState(
-    val chordText: String = "No chord — play the keyboard",
-    val midiStatus: String = "No MIDI device connected",
+    val chordText: String = "No chord",
+    val midiStatus: String = "MIDI disconnected",
     val isPlaying: Boolean = false,
+    val showStartupCue: Boolean = false,
     val bpm: Float = 120f,
     val masterVolume: Float = 0.8f,
     val delayOn: Boolean = false,
@@ -61,19 +65,25 @@ data class PlayRxState(
     // ---- Sample import / advanced engine (2026-11-01) ----
     /** Project key as a pitch class 0..11 (C=0). Drives key dynamics. */
     val projectKeyMidi: Int = 0,
-    /** Names in the SAMPLES collection, in manifest order. */
-    val samples: List<String> = emptyList(),
+    val samples: List<SampleInfo> = emptyList(),
+    /** Pending assignment, also used when replacing a sample from Edit. */
+    val sampleSetup: PadSample? = null,
+    val sampleImportInProgress: Boolean = false,
+    val sampleAssignInProgress: Boolean = false,
+    val sampleImportMessage: String? = null,
+    val audioPreviewId: String? = null,
     /** Sample assigned to the selected pad, or null = built-in synth. */
     val selectedPadSampleName: String? = null,
     val samplePlayMode: String = "LOOP",
     val sampleTranspose: Int = 0,
     val sampleSnapToTempo: Boolean = true,
+    val sampleFollowsProjectKey: Boolean = true,
     val sampleCutToGrid: Boolean = false,
     val sampleReverse: Boolean = false,
     /** Original BPM of the selected pad's sample, or null = unknown. */
     val sampleOriginalBpm: Float? = null,
     /** Original key (pitch class) of the selected pad's sample. */
-    val sampleOriginalKey: Int = 0,
+    val sampleOriginalKey: Int? = null,
     /** Quantize launch for the selected pad's sample: 0 = off, 1 = beat, 4 = bar. */
     val sampleQuantizeBeats: Float = 4f,
     /** Result of the last Detect-tempo run, shown in EDIT. */
@@ -93,14 +103,13 @@ data class PlayRxState(
     val samplePeaks: List<Float> = emptyList(),
     /** Pads whose assigned sample plays in GATE mode (hold to play). */
     val gatePads: Set<Int> = emptySet(),
+    val padPlayModes: Map<Int, PlayMode> = emptyMap(),
     val heldGatePads: Set<Int> = emptySet(),
     val padSampleNames: Map<Int, String> = emptyMap(),
     // ---- SAMPLES collection (2026-11-08) ----
     val samplesSearch: String = "",
     /** "All" or a SampleCategory name. */
     val samplesCategory: String = "All",
-    /** (name, category) for every sample in the collection. */
-    val sampleCategories: List<Pair<String, String>> = emptyList(),
     // ---- SEQ for real (2026-11-08) ----
     /** Sequence list: (id, name, step count). */
     val sequences: List<Triple<String, String, Int>> = listOf(Triple("seq-1", "Seq 1", 0)),
@@ -132,6 +141,8 @@ data class PlayRxState(
     val songBar: Int = 1,
     // ---- Projects + Live Set + recording (2026-11-08) ----
     val showProjects: Boolean = false,
+    val activeProjectName: String? = null,
+    val projectHasChanges: Boolean = true,
     /** (name, lastModified) newest first — the Live Set. */
     val projects: List<Pair<String, Long>> = emptyList(),
     val newProjectName: String = "",
@@ -142,12 +153,14 @@ data class PlayRxState(
     val masterExportInProgress: Boolean = false,
     /** WAV files in filesDir/recordings, newest first. */
     val recordings: List<String> = emptyList(),
+    val savedTake: String? = null,
     val projectMessage: String? = null,
 )
 
 /** Every user action the screen can trigger. No-ops by default for screenshots. */
 data class PlayRxActions(
     val onPadClick: (Int) -> Unit = {},
+    val onDismissStartupCue: () -> Unit = {},
     val onPadSelect: (Int) -> Unit = {},
     val onPlayToggle: () -> Unit = {},
     val onStop: () -> Unit = {},
@@ -181,10 +194,15 @@ data class PlayRxActions(
     val onProjectKeyChange: (Int) -> Unit = {},
     val onImportSample: () -> Unit = {},
     val onDeleteSample: (String) -> Unit = {},
-    val onAssignSample: (String) -> Unit = {},
+    val onOpenSampleSetup: (String) -> Unit = {},
+    val onSampleSetupChange: (PadSample) -> Unit = {},
+    val onDismissSampleSetup: () -> Unit = {},
+    val onAssignSampleSetup: (Float?, Int?) -> Unit = { _, _ -> },
+    val onSamplePreview: (String) -> Unit = {},
     val onSamplePlayMode: (String) -> Unit = {},
     val onSampleTranspose: (Int) -> Unit = {},
     val onSampleSnapToggle: () -> Unit = {},
+    val onSampleFollowKeyToggle: () -> Unit = {},
     val onSampleCutToggle: () -> Unit = {},
     val onSampleReverseToggle: () -> Unit = {},
     val onSampleOriginalBpm: (Float) -> Unit = {},
@@ -237,4 +255,6 @@ data class PlayRxActions(
     val onProjectDelete: (String) -> Unit = {},
     val onRecordMode: (String) -> Unit = {},
     val onRecordingShare: (String) -> Unit = {},
+    val onRecordingPreview: (String) -> Unit = {},
+    val onDismissSavedTake: () -> Unit = {},
 )

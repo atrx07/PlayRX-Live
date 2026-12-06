@@ -33,6 +33,7 @@ class SequencerTest {
         val seq = Sequence(id = "seq-9", name = "Test", loop = false, gain = 0.5f)
             .withCell(0, 0, StepCell(on = true, velocity = 0.5f, pitchSemitones = 7))
             .withCell(3, 4, StepCell(on = true, roll = 2, offsetBeats = 0.1f, durationBeats = 0.5f))
+            .withCell(1, 2, StepCell(on = false, velocity = 0.4f, pitchSemitones = 5))
         val parsed = Sequence.fromJson(seq.toJson())
         assertNotNull(parsed)
         assertEquals("seq-9", parsed!!.id)
@@ -48,8 +49,8 @@ class SequencerTest {
         assertEquals(2, c1.roll)
         assertEquals(0.1f, c1.offsetBeats, 0.001f)
         assertEquals(0.5f, c1.durationBeats, 0.001f)
-        // Off cells are not serialized and come back off.
-        assertFalse(parsed.cell(1, 1).on)
+        assertEquals(StepCell(), parsed.cell(1, 1))
+        assertEquals(StepCell(on = false, velocity = 0.4f, pitchSemitones = 5), parsed.cell(1, 2))
         assertEquals(2, parsed.stepCount())
     }
 
