@@ -210,146 +210,123 @@ object SampleEngine {
      * cubic keeps transients and highs far cleaner for the same cost
      * class (render-time only, never realtime). */
     fun resample(input: FloatArray, rate: Double): FloatArray {
-        if (input.isEmpty() || rate <= 0.0) return FloatArray(0)
+        if (input.isEmpty() || !rate.isFinite() || rate <= 0.0) return FloatArray(0)
         if (rate == 1.0) return input.copyOf()
-        val outLen = (input.size / rate).toInt().coerceAtLeast(1)
-        val out = FloatArray(outLen)
-        for (i in out.indices) {
-            val pos = i * rate
-            val idx = pos.toInt()
-            val frac = (pos - idx).toFloat()
-            val p0 = input.getOrElse(idx - 1) { input.first() }
-            val p1 = input.getOrElse(idx) { 0f }
-            val p2 = input.getOrElse(idx + 1) { p1 }
-            val p3 = input.getOrElse(idx + 2) { p2 }
-            val f2 = frac * frac
-            val f3 = f2 * frac
-            out[i] = (0.5f * ((2 * p1) + (-p0 + p2) * frac + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f2 + (-p0 + 3 * p1 - 3 * p2 + p3) * f3))
+        val output = FloatArray((input.size / rate).toInt().coerceAtLeast(1))
+        val taps = 32
+        val half = taps / 2
+        val phases = 128
+        val cutoff = 0.94 / maxOf(1.0, rate)
+        val kernel = Array(phases) { phase ->
+            val row = FloatArray(taps) { tap ->
+                val x = tap - half + 1 - phase.toDouble() / phases
+                val theta = PI * x / half
+                val window = 0.42 + 0.5 * kotlin.math.cos(theta) + 0.08 * kotlin.math.cos(2 * theta)
+                val sinc = if (kotlin.math.abs(x) < 1e-8) cutoff else sin(PI * cutoff * x) / (PI * x)
+                (window * sinc).toFloat()
+            }
+            val sum = row.sum()
+            for (i in row.indices) row[i] /= sum
+            row
         }
-        return out
+        for (i in output.indices) {
+            val position = i * rate
+            val base = position.toInt()
+            val weights = kernel[((position - base) * phases).toInt().coerceIn(0, phases - 1)]
+            var value = 0f
+            for (tap in weights.indices) {
+                val source = (base + tap - half + 1).coerceIn(0, input.lastIndex)
+                value += input[source] * weights[tap]
+            }
+            output[i] = value
+        }
+        return output
     }
 
-    /**
-     * Windowed synchronous overlap-add (WSOLA) time-stretch:
-     * [rate] > 1 = faster/shorter, pitch preserved (the input is
-     * already pitch-shifted if needed).
-     *
-     * Two fixes over the naive OLA that shipped in v1 (and that a
-     * unit test caught, 2026-11-02):
-     * - Fixed synthesis hop (512, 50% overlap) with the analysis
-     *   hop scaled by rate, instead of a fixed analysis hop with a
-     *   varying synthesis hop. The old version left gaps when
-     *   slowing down (synthesis hop = grain size) and over-overlapped
-     *   when speeding up, so the level throbbed even after window
-     *   normalization.
-     * - Pitch-period search: each grain after the first is chosen
-     *   near its expected input position (±512 samples, coarse then
-     *   fine) to minimize the difference between the previous
-     *   grain's tail and the new grain's head in the overlap region.
-     *   Without this, a tonal loop's grains land at arbitrary phase
-     *   and cancel in the overlap — a sine stretched 2x dipped
-     *   below 0.7 amplitude in the middle, which is exactly the
-     *   "trash" quality reported on the phone.
-     * Grain 1024, Hann window, window-sum normalization so the
-     * output level stays flat at the edges and in the overlap.
-     */
-    fun timeStretch(input: FloatArray, rate: Double, grain: Int = 1024): FloatArray {
-        if (input.isEmpty() || rate <= 0.0) return FloatArray(0)
-        if (rate == 1.0) return input.copyOf()
-        // Skip stretches within 2%: the tempo error is inaudible,
-        // the stretch artifacts are not.
-        if (kotlin.math.abs(rate - 1.0) < 0.02) return input.copyOf()
-        val hopS = grain / 2
-        val hopA = (hopS * rate).toInt().coerceAtLeast(1)
-        val outLen = (input.size / rate).toInt().coerceAtLeast(grain)
-        val out = FloatArray(outLen + grain)
-        val winSum = FloatArray(outLen + grain)
-        val window = FloatArray(grain) { i ->
-            (0.5 * (1 - kotlin.math.cos(2 * PI * i / (grain - 1)))).toFloat()
+    fun timeStretch(input: FloatArray, rate: Double, grain: Int = 1024): FloatArray =
+        timeStretch(Pcm(input), rate, grain).left
+
+    /** Linked-channel WSOLA with an absolute input clock and normalized overlap matching. */
+    fun timeStretch(input: Pcm, rate: Double, grain: Int = 1024): Pcm {
+        if (!input.isNotEmpty() || !rate.isFinite() || rate <= 0.0) return Pcm(FloatArray(0))
+        if (rate == 1.0) return input.mapChannel { it.copyOf() }
+        val target = (input.size / rate).toInt().coerceAtLeast(1)
+        val windowSize = minOf(grain, input.size, target)
+        if (windowSize < 64) return input.mapChannel { resample(it, rate) }
+        val hop = windowSize / 2
+        val left = FloatArray(target)
+        val right = input.right?.let { FloatArray(target) }
+        val weight = FloatArray(target)
+        val window = FloatArray(windowSize) { i ->
+            (0.5 - 0.5 * kotlin.math.cos(2 * PI * (i + 0.5) / windowSize)).toFloat()
         }
-        fun place(readPos: Int, writePos: Int) {
-            for (i in 0 until grain) {
-                if (readPos + i >= input.size || writePos + i >= out.size) break
-                out[writePos + i] += input[readPos + i] * window[i]
-                winSum[writePos + i] += window[i]
-            }
-        }
-        var readPos = 0
-        var writePos = 0
-        place(readPos, writePos)
-        var prevGrainStart = readPos
-        // Audit fix 2026-11-02 (the failing onset test, and a
-        // real stretch bug, not just a test bug): the search
-        // centre must be an *ideal* position that advances by
-        // exactly hopA per grain, independent of the previous
-        // grain's search offset. The old code centred the search
-        // on the previous *searched* position, so a systematic
-        // phase bias accumulated: for a periodic signal the
-        // search kept advancing by a whole period (e.g. 735
-        // frames for a 60 Hz burst) instead of hopA (614), the
-        // input was consumed far too fast, and the tail of the
-        // stretched loop came out silent — beats 2+ of a click
-        // loop vanished entirely in simulation, even though the
-        // total length was exactly a bar. Anchoring to ideal
-        // keeps the effective rate exactly at `rate`, no matter
-        // how the search jitters individual grains.
-        var idealRead = hopA
-        writePos += hopS
-        while (writePos + grain <= out.size) {
-            val expected = idealRead
-            if (expected + grain > input.size) break
-            // Coarse search, then refine around the best candidate.
-            fun errorAt(cand: Int): Double {
-                var err = 0.0
-                for (i in 0 until hopS) {
-                    val d = (input[prevGrainStart + hopS + i] - input[cand + i]).toDouble()
-                    err += d * d
+
+        // Match both channels against the same offset to retain stereo width and phase.
+        fun score(tail: Int, head: Int): Double {
+            var dot = 0.0
+            var aEnergy = 0.0
+            var bEnergy = 0.0
+            for (i in 0 until hop step 4) {
+                val a = input.left[tail + i]
+                val b = input.left[head + i]
+                dot += a * b
+                aEnergy += a * a
+                bEnergy += b * b
+                input.right?.let {
+                    val ar = it[tail + i]
+                    val br = it[head + i]
+                    dot += ar * br
+                    aEnergy += ar * ar
+                    bEnergy += br * br
                 }
-                return err
             }
-            val lo = maxOf(0, expected - 512)
-            val hi = minOf(input.size - grain, expected + 512)
-            var best = expected
-            var bestErr = Double.MAX_VALUE
-            var c = lo
-            while (c <= hi) {
-                val e = errorAt(c)
-                if (e < bestErr) { bestErr = e; best = c }
-                c += 4
-            }
-            var c2 = maxOf(lo, best - 4)
-            val hi2 = minOf(hi, best + 4)
-            while (c2 <= hi2) {
-                val e = errorAt(c2)
-                if (e < bestErr) { bestErr = e; best = c2 }
-                c2++
-            }
-            // Audit fix 2026-11-02: prefer the expected position
-            // when it is nearly as good as the searched one. For
-            // sparse drum material the overlap region is often
-            // silence, where every candidate scores ~0 and the
-            // search picks an arbitrary offset up to 512 samples
-            // off — per grain, that is up to 11 ms of timing
-            // jitter, which reads as a loop that "doesn't match
-            // the project tempo" even though its total length is
-            // exactly a bar. Tonal material still gets the searched
-            // position, because there the phase gain is large.
-            val expectedErr = errorAt(expected)
-            if (expectedErr <= bestErr * 1.10) {
-                readPos = expected
-            } else {
-                readPos = best
-            }
-            place(readPos, writePos)
-            prevGrainStart = readPos
-            idealRead += hopA
-            writePos += hopS
+            val energy = kotlin.math.sqrt(aEnergy * bEnergy)
+            return if (energy < 1e-8) 0.0 else dot / energy
         }
-        for (i in 0 until outLen) {
-            val s = winSum[i]
-            out[i] = if (s > 0.01f) out[i] / s else 0f
+
+        val lastRead = input.size - windowSize
+        val range = minOf(512, hop)
+        var previous = 0
+        var write = 0
+        while (write < target) {
+            val expected = (write * rate).roundToInt().coerceIn(0, lastRead)
+            var read = expected
+            if (write > 0 && expected < lastRead) {
+                val tail = previous + hop
+                val low = (expected - range).coerceAtLeast(0)
+                val high = (expected + range).coerceAtMost(lastRead)
+                fun ranked(candidate: Int) = score(tail, candidate) -
+                    0.12 * kotlin.math.abs(candidate - expected) / range
+                var best = ranked(expected)
+                for (candidate in low..high step 8) {
+                    val rank = ranked(candidate)
+                    if (rank > best) {
+                        best = rank
+                        read = candidate
+                    }
+                }
+                for (candidate in maxOf(low, read - 7)..minOf(high, read + 7)) {
+                    val rank = ranked(candidate)
+                    if (rank > best) {
+                        best = rank
+                        read = candidate
+                    }
+                }
+            }
+            for (i in 0 until minOf(windowSize, target - write)) {
+                val w = window[i]
+                left[write + i] += input.left[read + i] * w
+                if (right != null) right[write + i] += checkNotNull(input.right)[read + i] * w
+                weight[write + i] += w
+            }
+            previous = read
+            write += hop
         }
-        return out.copyOf(outLen)
+        for (i in weight.indices) {
+            left[i] /= weight[i]
+            if (right != null) right[i] /= weight[i]
+        }
+        return Pcm(left, right)
     }
 
     /** One-pole low-pass. Cutoff >= 20000 (or sampleRate/2) = bypass. */
@@ -404,14 +381,22 @@ object SampleEngine {
         info: SampleInfo,
         projectBpm: Float,
         projectKeyMidi: Int?,
-    ): FloatArray {
-        if (input.isEmpty()) return FloatArray(0)
+    ): FloatArray = renderPadSample(Pcm(input), assignment, info, projectBpm, projectKeyMidi).left
+
+    fun renderPadSample(
+        input: Pcm,
+        assignment: PadSample,
+        info: SampleInfo,
+        projectBpm: Float,
+        projectKeyMidi: Int?,
+    ): Pcm {
+        if (!input.isNotEmpty()) return input
         val outRate = OUTPUT_SAMPLE_RATE
         // Convert the whole file to the mixer rate, then scale the
         // slice bounds into output frames. At 44100 Hz this is a no-op.
         var buf = input
         if (info.sampleRate > 0 && info.sampleRate != outRate) {
-            buf = resample(input, info.sampleRate.toDouble() / outRate)
+            buf = input.mapChannel { resample(it, info.sampleRate.toDouble() / outRate) }
         }
         val scale = if (info.sampleRate > 0) outRate.toDouble() / info.sampleRate else 1.0
         var start = if (assignment.startFrame >= 0) (assignment.startFrame * scale).toInt() else 0
@@ -423,25 +408,20 @@ object SampleEngine {
             start = s.coerceIn(0, buf.size)
             end = e.coerceIn(start, buf.size)
         }
-        buf = buf.copyOfRange(start, end)
-        if (assignment.reverse) buf = buf.reversedArray()
-        // Linear fades, clamped so they never overlap into silence.
-        if (assignment.fadeInFrames > 0) {
-            val n = minOf(assignment.fadeInFrames, buf.size)
-            for (i in 0 until n) buf[i] *= i.toFloat() / n
-        }
-        if (assignment.fadeOutFrames > 0) {
-            val n = minOf(assignment.fadeOutFrames, buf.size)
-            for (i in 0 until n) {
-                buf[buf.size - 1 - i] *= i.toFloat() / n
-            }
+        buf = buf.mapChannel { channel ->
+            val slice = channel.copyOfRange(start, end)
+            if (assignment.reverse) slice.reverse()
+            val fadeIn = minOf(assignment.fadeInFrames, slice.size)
+            val fadeOut = minOf(assignment.fadeOutFrames, slice.size)
+            for (i in 0 until fadeIn) slice[i] *= i.toFloat() / fadeIn
+            for (i in 0 until fadeOut) slice[slice.lastIndex - i] *= i.toFloat() / fadeOut
+            slice
         }
         // Pitch first (resample), then ONE tempo stretch (WSOLA,
         // pitch preserved). V2 combines tempo snap and bar-length
         // snap into a single stretch: v1 stretched twice in a row
         // (tempo, then bar), and every stretch adds artifacts.
-        // Pitch-up also gets an anti-alias low-pass first: frequencies
-        // above Nyquist/rate would otherwise fold back harshly.
+        // The band-limited resampler suppresses pitch-up aliasing.
         val semitones = totalTransposeSemitones(assignment, info, projectKeyMidi)
         var stretchRate = 1.0
         // Audit fix 2026-11-02: pitch resampling changes duration,
@@ -459,10 +439,7 @@ object SampleEngine {
         if (semitones != 0) {
             val pr = pitchRate(semitones)
             pitchRateValue = pr
-            if (pr > 1.0) {
-                buf = lowPass(buf, (outRate / 2f / pr).toFloat(), outRate)
-            }
-            buf = resample(buf, pr)
+            buf = buf.mapChannel { resample(it, pr) }
         }
         if (assignment.snapToTempo) {
             val rate = tempoRate(projectBpm, info.originalBpm) / pitchRateValue
@@ -480,43 +457,33 @@ object SampleEngine {
             if (barFrames > 0) {
                 val bars = maxOf(1, ((afterTempo.toDouble() / barFrames) + 0.5).toInt())
                 val target = bars * barFrames
-                if (kotlin.math.abs(target - afterTempo) > afterTempo * 0.02) {
+                if (target != afterTempo) {
                     stretchRate = buf.size.toDouble() / target
                 }
             }
         }
         if (stretchRate != 1.0) buf = timeStretch(buf, stretchRate, grain)
-        // LOOP wrap fade, after stretching, so repeats do not click.
-        if (assignment.playMode == PlayMode.LOOP && buf.size > 4096) {
-            val fade = minOf(256, buf.size / 4)
-            for (i in 0 until fade) {
-                val f = i.toFloat() / fade
-                buf[i] *= f
-                buf[buf.size - 1 - i] *= f
+        // Preserve short seams without altering the loop period.
+        return buf.mapChannel { channel ->
+            if (assignment.playMode == PlayMode.LOOP && channel.size > 4096) {
+                val fade = minOf(128, channel.size / 4)
+                for (i in 0 until fade) {
+                    val f = i.toFloat() / fade
+                    channel[i] *= f
+                    channel[channel.lastIndex - i] *= f
+                }
+            }
+            val filtered = lowPass(channel, assignment.filterCutoffHz, outRate)
+            if (assignment.gain != 1f) {
+                for (i in filtered.indices) filtered[i] *= assignment.gain
+            }
+            val repeats = assignment.repeatCount.coerceIn(1, 8)
+            if (repeats == 1 || assignment.playMode == PlayMode.LOOP || filtered.isEmpty()) filtered
+            else {
+                val frames = minOf(filtered.size.toLong() * repeats, outRate.toLong() * 30).toInt()
+                FloatArray(frames) { filtered[it % filtered.size] }
             }
         }
-        buf = lowPass(buf, assignment.filterCutoffHz, outRate)
-        if (assignment.gain != 1f) {
-            for (i in buf.indices) buf[i] *= assignment.gain
-        }
-        // Repeat: a one-shot / GATE pad retriggers its buffer N
-        // times back to back. LOOP pads ignore it (they loop until
-        // stopped). Capped at 30 s total so a long sample cannot
-        // balloon the render.
-        val repeats = assignment.repeatCount.coerceIn(1, 8)
-        if (repeats > 1 && assignment.playMode != PlayMode.LOOP && buf.isNotEmpty()) {
-            val maxFrames = outRate * 30
-            val total = minOf(buf.size * repeats, maxFrames)
-            val out = FloatArray(total)
-            var written = 0
-            while (written < total) {
-                val n = minOf(buf.size, total - written)
-                buf.copyInto(out, written, 0, n)
-                written += n
-            }
-            buf = out
-        }
-        return buf
     }
 
 
@@ -874,9 +841,11 @@ object SampleEngine {
         }
     }
 
-    // ---- WAV parsing (PCM 16/24/32 + float32, RIFF, mono-mixed) ----
+    // ---- WAV parsing (PCM 16/24/32 + float32, RIFF, planar PCM) ----
 
-    data class WavData(val sampleRate: Int, val channels: Int, val frames: FloatArray)
+    data class WavData(val sampleRate: Int, val channels: Int, val pcm: Pcm) {
+        val frames: FloatArray get() = pcm.left
+    }
 
     private fun u16(b: ByteArray, o: Int): Int =
         (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
@@ -910,24 +879,35 @@ object SampleEngine {
             val id = String(bytes, pos, 4, Charsets.US_ASCII)
             val size = u32(bytes, pos + 4)
             val body = pos + 8
+            if (size < 0) return null
+            val next = body.toLong() + size + (size and 1)
+            val available = minOf(size, bytes.size - body)
             when (id) {
                 "fmt " -> {
-                    if (body + 16 <= bytes.size) {
+                    if (available >= 16) {
                         audioFormat = u16(bytes, body)
                         channels = u16(bytes, body + 2)
                         sampleRate = u32(bytes, body + 4)
                         bitsPerSample = u16(bytes, body + 14)
+                        if (audioFormat == 0xfffe && available >= 40) {
+                            audioFormat = u32(bytes, body + 24)
+                        }
                     }
                 }
                 "data" -> {
                     dataStart = body
-                    dataLen = size
+                    dataLen = available
                 }
             }
-            pos = body + size + (size % 2)
+            if (next > bytes.size) break
+            pos = next.toInt()
         }
-        if (dataStart < 0 || channels <= 0 || sampleRate <= 0) return null
-        if (audioFormat != 1 && audioFormat != 3) return null
+        if (dataStart < 0 || channels !in 1..32 || sampleRate <= 0) return null
+        when (audioFormat) {
+            1 -> if (bitsPerSample !in listOf(8, 16, 24, 32)) return null
+            3 -> if (bitsPerSample != 32) return null
+            else -> return null
+        }
         val bytesPerSample = when (audioFormat) {
             1 -> bitsPerSample / 8
             else -> 4 // float32
@@ -936,36 +916,30 @@ object SampleEngine {
         val frameBytes = bytesPerSample * channels
         val frames = minOf(dataLen / frameBytes, (bytes.size - dataStart) / frameBytes)
         if (frames <= 0) return null
-        val out = FloatArray(frames)
-        for (f in 0 until frames) {
-            var sum = 0f
-            for (ch in 0 until channels) {
-                val o = dataStart + f * frameBytes + ch * bytesPerSample
-                val v: Float = when {
-                    audioFormat == 3 -> {
-                        val bits = u32(bytes, o)
-                        java.lang.Float.intBitsToFloat(bits)
-                    }
-                    bitsPerSample == 16 -> s16(bytes, o) / 32768f
-                    bitsPerSample == 24 -> {
-                        val raw = (bytes[o].toInt() and 0xFF) or
-                            ((bytes[o + 1].toInt() and 0xFF) shl 8) or
-                            (bytes[o + 2].toInt() shl 16)
-                        raw / 8388608f
-                    }
-                    bitsPerSample == 32 -> {
-                        // u32() returns a signed Int; dividing it as a
-                        // float already gives the correct -1..1 range.
-                        u32(bytes, o).toFloat() / 2147483648f
-                    }
-                    bitsPerSample == 8 -> (bytes[o].toInt() and 0xFF - 128) / 128f
-                    else -> 0f
+        val pcm = decodePcm(frames, channels) { f, ch ->
+            val o = dataStart + f * frameBytes + ch * bytesPerSample
+            when {
+                audioFormat == 3 -> {
+                    val bits = u32(bytes, o)
+                    java.lang.Float.intBitsToFloat(bits)
                 }
-                sum += v
+                bitsPerSample == 16 -> s16(bytes, o) / 32768f
+                bitsPerSample == 24 -> {
+                    val raw = (bytes[o].toInt() and 0xFF) or
+                        ((bytes[o + 1].toInt() and 0xFF) shl 8) or
+                        (bytes[o + 2].toInt() shl 16)
+                    raw / 8388608f
+                }
+                bitsPerSample == 32 -> {
+                    // u32() returns a signed Int; dividing it as a
+                    // float already gives the correct -1..1 range.
+                    u32(bytes, o).toFloat() / 2147483648f
+                }
+                bitsPerSample == 8 -> ((bytes[o].toInt() and 0xFF) - 128) / 128f
+                else -> 0f
             }
-            out[f] = sum / channels
         }
-        return WavData(sampleRate, channels, out)
+        return WavData(sampleRate, channels, pcm)
     }
 
     // ---- Manifest JSON (manual — no Gson/serialization dependency) ----

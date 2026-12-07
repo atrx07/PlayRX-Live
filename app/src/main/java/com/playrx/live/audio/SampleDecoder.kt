@@ -14,16 +14,14 @@ import java.nio.ByteOrder
  * WAV files never reach here — SampleEngine.parseWav handles them
  * in pure Kotlin. This file exists so "import" is not WAV-only:
  * MediaExtractor + MediaCodec decode the file to PCM 16-bit, which
- * is then mixed to mono float, exactly like a WAV buffer.
+ * keeps the left and right channels, just like a WAV buffer.
  *
  * Failure is not fatal: callers catch and report "could not decode
  * this file" instead of crashing. A 30-second cap keeps a bad file
  * from hanging the import.
  */
 object SampleDecoder {
-    data class Decoded(val sampleRate: Int, val channels: Int, val frames: FloatArray)
-
-    fun decodeToPcm(context: Context, uri: Uri): Decoded? {
+    fun decodeToPcm(context: Context, uri: Uri): SampleEngine.WavData? {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
@@ -40,10 +38,10 @@ object SampleDecoder {
             }
             if (trackIndex < 0 || format == null) return null
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                 format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             } else 44100
-            val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                 format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             } else 2
             extractor.selectTrack(trackIndex)
@@ -79,6 +77,8 @@ object SampleDecoder {
                             if (outBuf != null && info.size > 0) {
                                 val shorts = ShortArray(info.size / 2)
                                 outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
                                 outBuf.asShortBuffer().get(shorts)
                                 pcmShorts.addAll(shorts.toList())
                             }
@@ -87,22 +87,20 @@ object SampleDecoder {
                                 outputDone = true
                             }
                         }
-                        outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { /* ignore */ }
+                        outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val output = codec.outputFormat
+                            sampleRate = output.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            channels = output.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
                         outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> { /* loop */ }
                     }
                     if (inputDone && pcmShorts.isNotEmpty() && outputDone) break
                 }
-                if (pcmShorts.isEmpty()) return null
-                // Mix to mono float.
-                val frames = FloatArray(pcmShorts.size / channels.coerceAtLeast(1))
-                for (f in frames.indices) {
-                    var sum = 0f
-                    for (ch in 0 until channels) {
-                        sum += pcmShorts[f * channels + ch] / 32768f
-                    }
-                    frames[f] = sum / channels
+                if (!outputDone || pcmShorts.isEmpty() || channels <= 0) return null
+                val pcm = decodePcm(pcmShorts.size / channels, channels) { frame, channel ->
+                    pcmShorts[frame * channels + channel] / 32768f
                 }
-                return Decoded(sampleRate, channels, frames)
+                return SampleEngine.WavData(sampleRate, channels, pcm)
             } finally {
                 runCatching { codec.stop() }
                 runCatching { codec.release() }

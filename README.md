@@ -6,15 +6,20 @@ An open-source, free Android beat-making and live-performance app — inspired b
 
 PlayRX Live is built to work **in parallel with a Yamaha PSR-SX arranger keyboard** (SX600 / SX700 / SX900): the keyboard keeps doing its own backing/styles and lead playing, while the app adds synced loops, pads, and chord-aware accompaniment on the phone/tablet.
 
-## Status
+## Play the Arranger Starter
 
-Phase 0 scaffold. The pad grid, MIDI plumbing, and chord detector in this repo are the starting skeleton — the native low-latency audio engine (Oboe) is the first real build milestone, not yet wired in. See `docs/ROADMAP.md`.
+1. Open **Menu → Projects → Arranger Starter**. Tap **Verse** in LOOP to start. Tap **Chorus** while it plays to cue the change for the next bar. The generated kit works with touch alone.
+2. To play with a Yamaha keyboard, connect USB TO HOST through your Android device's USB adapter, then choose **Menu → Connect MIDI**. The chord label shows what the app hears. **Follow played chords** (under the circular BPM button) changes the tuning of the built-in bass, synth and pad parts on the beat. Choose **Below C4** if you play a lead with your right hand.
+3. Switch on **Follow USB MIDI clock** if the keyboard is sending clock. Look for the received BPM in Project settings. When the clock goes quiet, PlayRX uses the project tempo. Chord following works with either clock source.
+4. Choose **Rec → Master audio · WAV**, play a section change, and choose **Stop and save WAV**. The live stereo take offers playback and sharing. In SONG, **Export mix** and **Export stems** bounce the arrangement at its saved tempo.
+
+Use **Menu → Scenes** to capture a sequence and the currently playing loops as a named scene. SEQ patterns can hold up to eight bars. **Cue** beside a saved project loads its samples before switching at the next bar, and the master recording carries across the switch. Imported audio retains stereo and can optionally follow the project key.
 
 ## Decisions (locked 2026-10-31)
 
 - **License:** MIT — chosen for maximum open-source contribution. Anyone can use, fork, and contribute, including commercially, as long as the license notice stays.
 - **MIDI first:** USB MIDI now, via the keyboard's USB TO HOST port. Bluetooth MIDI later (v2). This is deliberate: the SX600 has no 5-pin MIDI DIN ports, so USB TO HOST is the one connection that works across the whole SX family.
-- **Parallel backing:** The app does not replace the keyboard's styles. It listens to what you play, detects the chord, and follows it — so app loops and keyboard backing stay in the same key/chord.
+- **Parallel backing:** The keyboard supplies its own styles. PlayRX can add synchronized loops and generated accompaniment based on the chords you play.
 - **All features free:** No premium tier. Sample packs in this repo must be CC0 or otherwise clearly licensed — never copied from a commercial app.
 
 ## Get the APK (no Android Studio needed)
@@ -24,7 +29,7 @@ Every push to `main` runs the **Android Build** GitHub Action, which builds a de
 1. Open the repo on GitHub → **Actions** tab → latest successful **Android Build** run.
 2. Scroll to **Artifacts** → download **PlayRX-Live-debug** (a zip containing `app-debug.apk`).
 3. On your test Android phone, open the APK and allow "Install unknown apps" for your browser/files app when asked.
-4. Connect a PSR-SX keyboard with a USB OTG cable to the phone/tablet's USB port, then pick the device in the app's MIDI screen. Android will ask for USB permission — allow it.
+4. Connect a PSR-SX keyboard with a USB OTG cable to the phone/tablet's USB port, then choose **Menu → Connect MIDI**. Android will ask for USB permission — allow it.
 
 ## Quick start (Android Studio)
 
@@ -42,7 +47,7 @@ app/src/main/java/com/playrx/live/
     MidiEngine.kt        # USB MIDI device open / note on-off / CC
     ChordDetector.kt     # Pure-Kotlin chord detection (no Android deps)
   audio/
-    AudioEngine.kt       # Audio interface; Oboe native engine is TODO
+    AudioEngine.kt       # Stereo mixer, transport and live scene scheduling
 docs/
   PSR-SX.md              # How the SX family connects, and parallel-backing rules
   MIDI-MAP.md            # Transport, chord, and control mappings

@@ -88,6 +88,15 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
         ConsoleHeader(state, actions)
         HorizontalDivider(color = DarkTab)
 
+        state.queuedProjectName?.let { name ->
+            Row(
+                Modifier.fillMaxWidth().background(DarkPanel).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Next project · $name", Modifier.weight(1f), color = PlayingTeal, fontSize = 12.sp)
+                ConsoleButton("Cancel cue", onClick = actions.onCancelQueuedProject)
+            }
+        }
         state.savedTake?.let { SavedTakeBar(it, state.audioPreviewId == it, actions) }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -97,6 +106,7 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
                 setup != null && sample != null -> SampleSetupScreen(state, actions, setup, sample)
                 state.showProjects -> ProjectsOverlay(state, actions)
                 state.showProjectSettings -> ProjectSettingsOverlay(state, actions)
+                state.showScenes -> ScenePanel(state, actions)
                 else -> ConsoleWorkspace(state, actions, isLandscape)
             }
         }
@@ -150,8 +160,9 @@ private fun SavedTakeBar(file: String, playing: Boolean, actions: PlayRxActions)
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Saved stereo WAV", color = PlayingTeal, modifier = Modifier.weight(1f), fontSize = 12.sp)
-        ConsoleButton(if (playing) "Stop take" else "Play take") { actions.onRecordingPreview(file) }
+        val archive = file.endsWith(".zip")
+        Text(if (archive) "Saved stems" else "Saved stereo WAV", color = PlayingTeal, modifier = Modifier.weight(1f), fontSize = 12.sp)
+        if (!archive) ConsoleButton(if (playing) "Stop take" else "Play take") { actions.onRecordingPreview(file) }
         ConsoleButton("Share") { actions.onRecordingShare(file) }
         ConsoleButton("Dismiss take") { actions.onDismissSavedTake() }
     }
@@ -215,7 +226,8 @@ private fun TransportControls(state: PlayRxState, actions: PlayRxActions, modifi
 
 @Composable
 private fun TempoControl(state: PlayRxState, modifier: Modifier, onClick: () -> Unit) {
-    val bpm = state.bpm.roundToInt()
+    val displayTempo = state.clockTempo ?: state.bpm
+    val bpm = displayTempo.roundToInt()
     Button(
         onClick = onClick,
         shape = ControlShape,
@@ -223,7 +235,7 @@ private fun TempoControl(state: PlayRxState, modifier: Modifier, onClick: () -> 
         colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
         modifier = modifier.heightIn(min = 48.dp).semantics {
             contentDescription = "Tempo and project settings"
-            stateDescription = "${bpmText(state.bpm)} beats per minute, bar ${state.transportBar}, beat ${state.transportBeat}"
+            stateDescription = "${bpmText(displayTempo)} beats per minute, bar ${state.transportBar}, beat ${state.transportBeat}"
         },
     ) {
         BoxWithConstraints(Modifier.clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
@@ -345,6 +357,10 @@ private fun ConsoleMenu(state: PlayRxState, actions: PlayRxActions) {
             DropdownMenuItem(text = { Text("Projects") }, onClick = {
                 expanded = false
                 if (!state.showProjects) actions.onProjectsToggle()
+            })
+            DropdownMenuItem(text = { Text("Scenes") }, onClick = {
+                expanded = false
+                if (!state.showScenes) actions.onScenesToggle()
             })
             DropdownMenuItem(text = { Text("Connect MIDI") }, onClick = {
                 expanded = false
@@ -512,6 +528,7 @@ private fun WorkspaceContent(state: PlayRxState, actions: PlayRxActions, isLands
                         ConsoleButton("Hide hint", onClick = actions.onDismissStartupCue)
                     }
                 }
+                if (state.liveScenes.isNotEmpty()) SceneLaunchBar(state, actions)
                 if (!fullGrid) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         BankButtons(state.loopBank, actions.onLoopBankSelect)

@@ -174,6 +174,35 @@ internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) 
                 value = state.bpm, onValueChange = actions.onBpmChange, valueRange = ProjectTempoRange,
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Follow USB MIDI clock", color = TextMain)
+                    if (state.midiClockEnabled) {
+                        Text(
+                            state.clockTempo?.let { "${bpmText(it)} BPM from MIDI" } ?: "Waiting for clock · using project BPM",
+                            color = TextDim, style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                Switch(checked = state.midiClockEnabled, onCheckedChange = actions.onMidiClockEnabled)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Follow played chords", color = TextMain)
+                    if (state.followLiveChords) Text(
+                        "Built-in bass, synth and pad parts", color = TextDim,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(checked = state.followLiveChords, onCheckedChange = actions.onChordFollow)
+            }
+            if (state.followLiveChords) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Chord notes", Modifier.weight(1f))
+                    ChoiceButton("Full keyboard", state.chordSplit == 128) { actions.onChordSplit(128) }
+                    ChoiceButton("Below C4", state.chordSplit == 60) { actions.onChordSplit(60) }
+                }
+            }
             Text("Project key: ${pitchName(state.projectKeyMidi)}", color = TextMain)
             Slider(
                 value = state.projectKeyMidi.toFloat(),
@@ -216,6 +245,30 @@ internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) 
 internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
     // Projects + Live Set (2026-11-08): the home-screen set of
     // projects, newest first, plus the Master Audio recordings.
+    var confirmStarter by remember { mutableStateOf(false) }
+    var pendingProject by remember { mutableStateOf<String?>(null) }
+    pendingProject?.let { name ->
+        AlertDialog(
+            onDismissRequest = { pendingProject = null },
+            title = { Text("Cue $name?") },
+            text = { Text("The next set starts on a bar and replaces the current workspace. Save your edits first to keep them.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingProject = null
+                    actions.onQueueProject(name)
+                }) { Text("Cue project") }
+            },
+            dismissButton = { TextButton(onClick = { pendingProject = null }) { Text("Cancel") } },
+        )
+    }
+    if (confirmStarter) AlertDialog(
+        onDismissRequest = { confirmStarter = false },
+        title = { Text("Open Arranger Starter?") },
+        text = { Text("Opening the starter replaces the current workspace. Save your edits first to keep them.") },
+        confirmButton = { TextButton(onClick = { confirmStarter = false
+            actions.onOpenStarter() }) { Text("Open starter") } },
+        dismissButton = { TextButton(onClick = { confirmStarter = false }) { Text("Cancel") } },
+    )
     Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -227,6 +280,20 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                     onClick = actions.onProjectsToggle,
                     colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
                 ) { Text("Done") }
+            }
+            Row(
+                Modifier.fillMaxWidth().background(DarkPanel, RoundedCornerShape(10.dp)).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Arranger Starter", style = MaterialTheme.typography.titleSmall)
+                    Text("Verse and chorus with chord-following bass and synth", color = TextDim,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                ConsoleButton("Open starter") {
+                    if (state.hasUnsavedWork) confirmStarter = true else actions.onOpenStarter()
+                }
             }
             Text(
                 "Save the whole project: tempo, key, sequences, song timeline, sample assignments. " +
@@ -270,6 +337,11 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                             contentPadding = PaddingValues(4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
                         ) { Text("Load") }
+                        if (state.isPlaying && state.recordMode in listOf("OFF", "MASTER")) {
+                            ConsoleButton("Cue", enabled = !state.preparingProject) {
+                                if (state.hasUnsavedWork) pendingProject = name else actions.onQueueProject(name)
+                            }
+                        }
                         Button(
                             onClick = { actions.onProjectDelete(name) },
                             contentPadding = PaddingValues(4.dp),
@@ -278,7 +350,7 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                     }
                 }
             }
-            Text("Recordings — Master Audio WAVs", style = MaterialTheme.typography.titleMedium, color = TextMain)
+            Text("Recordings and exports", style = MaterialTheme.typography.titleMedium, color = TextMain)
             if (state.masterCaptureFull) {
                 Text(
                     "Master capture hit its 5-minute cap and stopped itself.",
@@ -294,7 +366,7 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                 for (file in state.recordings) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(file, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1)
-                        ConsoleButton(if (state.audioPreviewId == file) "Stop take" else "Play take") {
+                        if (!file.endsWith(".zip")) ConsoleButton(if (state.audioPreviewId == file) "Stop take" else "Play take") {
                             actions.onRecordingPreview(file)
                         }
                         Button(
@@ -946,6 +1018,9 @@ private fun SequencerRow(state: PlayRxState, actions: PlayRxActions) {
 
 @Composable
 internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
+    var page by rememberSaveable(state.selectedSequenceId) { mutableStateOf(0) }
+    val bar = page.coerceIn(0, state.sequenceBars - 1)
+    val visibleSteps = bar * 16 until (bar + 1) * 16
     // SEQ for real (2026-11-08): the sequence list + step editor.
     // List on top (tap to select, Delete removes), general controls
     // (Loop / One shot, Gain), pad chips for the sounds in the
@@ -1013,7 +1088,7 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}",
+                "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}" + if (state.sequenceBars > 1) " · Bar ${bar + 1}" else "",
                 style = MaterialTheme.typography.bodySmall, color = TextDim,
                 modifier = Modifier.weight(1f),
             )
@@ -1021,7 +1096,7 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
                 var choosingStep by remember { mutableStateOf(false) }
                 ConsoleButton("Edit step…") { choosingStep = true }
                 DropdownMenu(expanded = choosingStep, onDismissRequest = { choosingStep = false }) {
-                    for (step in 0 until 16) {
+                    for (step in visibleSteps) {
                         val on = state.steps[state.selectedPad][step]
                         DropdownMenuItem(
                             text = { Text("Step ${step + 1} · ${if (on) "On" else "Off"}") },
@@ -1056,7 +1131,7 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = if (maxWidth >= 760.dp) 16 else 8
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                (0 until 16).chunked(columns).forEach { steps ->
+                visibleSteps.chunked(columns).forEach { steps ->
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (step in steps) {
                             val on = state.steps[state.selectedPad][step]
@@ -1081,8 +1156,25 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
                 }
             }
         }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ConsoleButton("− Bar", enabled = state.sequenceBars > 1) {
+                actions.onSequenceResize(state.sequenceBars - 1)
+            }
+            for (index in 0 until state.sequenceBars) {
+                ChoiceButton("Bar ${index + 1}", index == bar) { page = index }
+            }
+            ConsoleButton("+ Bar", enabled = state.sequenceBars < 8) {
+                actions.onSequenceResize(state.sequenceBars + 1)
+                page = state.sequenceBars
+            }
+            ConsoleButton("Copy pattern", onClick = actions.onSequenceCopy)
+        }
     }
-    if (state.selectedStep in 0..15) StepEditor(state, actions)
+    if (state.selectedStep in 0 until state.sequenceBars * 16) StepEditor(state, actions)
 }
 
 @Composable
@@ -1173,6 +1265,16 @@ internal fun SongView(state: PlayRxState, actions: PlayRxActions) {
                 ) { Text("$zoom bars", fontSize = 10.sp, maxLines = 1, softWrap = false) }
             }
         }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ConsoleButton("Undo", enabled = state.canUndoSong, onClick = actions.onSongUndo)
+            ConsoleButton("Redo", enabled = state.canRedoSong, onClick = actions.onSongRedo)
+            ConsoleButton("Export mix", enabled = !state.exportingSong) { actions.onExportSong(false) }
+            ConsoleButton("Export stems", enabled = !state.exportingSong) { actions.onExportSong(true) }
+        }
+        state.songExportMessage?.let { Text(it, color = TextDim, style = MaterialTheme.typography.bodySmall) }
         Text(
             "Tap an empty cell to place ${SampleBank.PAD_NAMES[state.selectedPad]} as a 1-bar clip. " +
                 "Tap a clip to edit it. Clips play when the transport runs in SONG.",

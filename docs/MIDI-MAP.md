@@ -1,37 +1,21 @@
-# MIDI map (v1 draft — MIDI-learn replaces fixed mappings)
-
-## Transport
-
-Transport must be **explicitly learned** by the player, not guessed from a pedal or CC. The flow is: tap "Learn" on a transport action in the app, then press the key / pedal / button on the keyboard. That binding is saved.
-
-Actions to learn:
-- Play / Pause toggle
-- Stop (all pads off)
-- Record toggle (sequencer overdub)
-- Tap tempo
-- Next / previous pad bank
-- Chord lock on/off (freeze the detected chord)
+# USB MIDI behavior
 
 ## Chord input
 
-- Default: all channels, all notes, chord-detected from the held-note set.
-- Recommended SX setup: set a left-hand split on the keyboard and set the app's chord zone to the same range (see `docs/PSR-SX.md`).
-- Chord changes are quantized: a new chord takes effect at the next bar boundary by default, so loops don't jump mid-bar. (Setting: next beat vs next bar.)
+Note On and Note Off update the held-note set. A Note On with velocity zero releases the note. Hold state is tracked per MIDI channel. Project settings can count notes on the full keyboard or below C4.
 
-## Pad triggering from the keyboard
+**Follow played chords** lets built-in bass, synth and pad parts use detected harmony on beat boundaries. The chord label remains visible with either clock source.
 
-- Drum mode: consecutive notes map to pads in order (C = pad 1, C# = pad 2, ...).
-- Chromatic mode: notes transpose the selected pad's sample.
-- Chord mode: a single chord (or a single root note, with the app filling the chord quality) triggers the chord pad bank for that root.
+## Clock and transport
 
-## Controls (Phase 2)
+**Follow USB MIDI clock** enables the following system messages.
 
-- Mod wheel -> FX amount on the selected channel.
-- Sustain pedal -> pad hold (gate mode) for held pads.
-- Assignable knobs (SX Live Control knobs send CCs) -> filter cutoff / FX depth, via MIDI-learn.
+| Message | PlayRX behavior |
+|---|---|
+| F8 Timing Clock | Estimate tempo at 24 pulses per quarter note. Use transport position for phase when it is available. |
+| FA Start | Start playback at bar 1. |
+| FB Continue | Resume playback. |
+| FC Stop | Pause playback so Continue can resume. |
+| F2 Song Position Pointer | Seek using the transmitted sixteenth-note position. |
 
-## Out of scope in v1
-
-- Bluetooth MIDI (Phase 3).
-- MIDI Clock send/receive (Phase 2).
-- Sending notes/styles back to the keyboard (after one-way listening is stable).
+An expired clock falls back to the project BPM. For a device test, see [Yamaha PSR arranger setup](PSR-SX.md).

@@ -61,16 +61,32 @@ data class Sequence(
     /** Loop the bar, or play once then stop (Remixlive Loop/One shot). */
     val loop: Boolean = true,
     val gain: Float = 1f,
-    val cells: Array<Array<StepCell>> = Array(SampleBank.PAD_COUNT) { Array(16) { StepCell() } },
+    val bars: Int = 1,
+    val cells: Array<Array<StepCell>> = Array(SampleBank.PAD_COUNT) { Array(bars * 16) { StepCell() } },
 ) {
+    val totalSteps: Int get() = bars * 16
+
     fun cell(pad: Int, step: Int): StepCell =
-        if (pad in 0 until SampleBank.PAD_COUNT && step in 0..15) cells[pad][step] else StepCell()
+        if (pad in cells.indices && step in 0 until totalSteps) cells[pad][step] else StepCell()
 
     fun withCell(pad: Int, step: Int, cell: StepCell): Sequence {
-        if (pad !in 0 until SampleBank.PAD_COUNT || step !in 0..15) return this
-        val next = Array(SampleBank.PAD_COUNT) { p -> Array(16) { s -> cells[p][s] } }
+        if (pad !in cells.indices || step !in 0 until totalSteps) return this
+        val next = cells.copyOf()
+        next[pad] = cells[pad].copyOf()
         next[pad][step] = cell.sanitized()
         return copy(cells = next)
+    }
+
+    /** Shrink only through empty trailing bars. */
+    fun withBars(requested: Int): Sequence {
+        val count = requested.coerceIn(1, 8)
+        if (count == bars || (count < bars && cells.any { row ->
+                (count * 16 until totalSteps).any { row[it] != StepCell() }
+            })
+        ) return this
+        return copy(bars = count, cells = Array(cells.size) { pad ->
+            Array(count * 16) { step -> cell(pad, step) }
+        })
     }
 
     /** Pads that have at least one step on — the editor's row list. */
@@ -84,10 +100,10 @@ data class Sequence(
         sb.append("{\"id\":\"").append(escape(id)).append("\",")
         sb.append("\"name\":\"").append(escape(name)).append("\",")
         sb.append("\"loop\":").append(loop).append(",")
-        sb.append("\"gain\":").append(gain).append(",\"cells\":[")
+        sb.append("\"gain\":").append(gain).append(",\"bars\":").append(bars).append(",\"cells\":[")
         var first = true
         for (pad in 0 until SampleBank.PAD_COUNT) {
-            for (step in 0..15) {
+            for (step in 0 until totalSteps) {
                 val c = cells[pad][step]
                 if (c == StepCell()) continue
                 if (!first) sb.append(",")
@@ -138,7 +154,8 @@ data class Sequence(
             val name = stringField(json, "name") ?: "Seq"
             val loop = !json.contains("\"loop\":false")
             val gain = Regex("\"gain\":([0-9.]+)").find(json)?.groupValues?.get(1)?.toFloatOrNull() ?: 1f
-            val seq = Sequence(id = id, name = name, loop = loop, gain = gain.coerceIn(0f, 1f))
+            val bars = Regex(""""bars":(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 8) ?: 1
+            val seq = Sequence(id = id, name = name, loop = loop, gain = gain.coerceIn(0f, 1f), bars = bars)
             // The optional trailing 0 stores a customized step that is disabled.
             val cellRe = Regex("\\[(\\d+),(\\d+),([0-9.\\-]+),([0-9.\\-]+),([0-9.\\-]+),(\\d+),(-?\\d+)(,0)?\\]")
             var result = seq
@@ -226,8 +243,8 @@ class SequenceStore {
     @Synchronized
     fun recordTap(pad: Int, totalBeats: Double): Int {
         if (pad !in 0 until SampleBank.PAD_COUNT) return -1
-        val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
         val cur = selected() ?: return -1
+        val step = (totalBeats * 4).toInt().mod(cur.totalSteps)
         val existing = cur.cell(pad, step)
         val cell = existing.copy(on = true)
         updateSelected { it.withCell(pad, step, cell) }
@@ -240,8 +257,8 @@ class SequenceStore {
     @Synchronized
     fun recordNoteStep(pad: Int, totalBeats: Double, pitchSemitones: Int): Int {
         if (pad !in 0 until SampleBank.PAD_COUNT) return -1
-        val step = ((totalBeats * 4).toInt() % 16 + 16) % 16
         val cur = selected() ?: return -1
+        val step = (totalBeats * 4).toInt().mod(cur.totalSteps)
         val existing = cur.cell(pad, step)
         val cell = existing.copy(on = true, pitchSemitones = pitchSemitones)
         updateSelected { it.withCell(pad, step, cell) }

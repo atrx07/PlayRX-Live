@@ -41,6 +41,9 @@ object ChordDetector {
         val bassPitchClass: Int,
         val suffix: String,
     ) {
+        val intervals: Set<Int>
+            get() = SHAPES.firstOrNull { it.second == suffix }?.first ?: setOf(0, 4, 7)
+
         val name: String
             get() {
                 val root = NOTE_NAMES[rootPitchClass]

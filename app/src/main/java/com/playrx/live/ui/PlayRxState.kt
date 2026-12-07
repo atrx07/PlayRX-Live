@@ -1,5 +1,6 @@
 package com.playrx.live.ui
 
+import com.playrx.live.audio.LiveScene
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleBank
@@ -60,7 +61,7 @@ data class PlayRxState(
     val columnVolumes: List<Float> = List(SampleBank.COLUMNS) { 1f },
     val columnMuted: List<Boolean> = List(SampleBank.COLUMNS) { false },
     val columnSolo: List<Boolean> = List(SampleBank.COLUMNS) { false },
-    /** steps[pad][step], 48 x 16. Only the selected pad's row is drawn. */
+    /** steps[pad][step], 48 pads by the selected pattern length. */
     val steps: List<List<Boolean>> = List(SampleBank.PAD_COUNT) { List(16) { false } },
     // ---- Sample import / advanced engine (2026-11-01) ----
     /** Project key as a pitch class 0..11 (C=0). Drives key dynamics. */
@@ -116,6 +117,7 @@ data class PlayRxState(
     val selectedSequenceId: String = "seq-1",
     val selectedSequenceLoop: Boolean = true,
     val selectedSequenceGain: Float = 1f,
+    val sequenceBars: Int = 1,
     /** Step selected in the SEQ editor for per-step detail, -1 = none. */
     val selectedStep: Int = -1,
     /** Per-step parameters of the selected step (defaults when off). */
@@ -134,6 +136,10 @@ data class PlayRxState(
     // ---- SONG timeline (2026-11-08) ----
     val songClips: List<com.playrx.live.audio.SongClip> = emptyList(),
     val selectedClipId: String? = null,
+    val canUndoSong: Boolean = false,
+    val canRedoSong: Boolean = false,
+    val exportingSong: Boolean = false,
+    val songExportMessage: String? = null,
     val songLengthBars: Int = 16,
     /** Bars visible at once: 4 (wide cells), 8, or 16. */
     val songVisibleBars: Int = 8,
@@ -141,6 +147,18 @@ data class PlayRxState(
     val songBar: Int = 1,
     // ---- Projects + Live Set + recording (2026-11-08) ----
     val showProjects: Boolean = false,
+    val showScenes: Boolean = false,
+    val liveScenes: List<LiveScene> = emptyList(),
+    val sceneName: String = "",
+    val activeSceneId: String? = null,
+    val queuedSceneId: String? = null,
+    val queuedProjectName: String? = null,
+    val preparingProject: Boolean = false,
+    val followLiveChords: Boolean = false,
+    val midiClockEnabled: Boolean = false,
+    val clockTempo: Float? = null,
+    val chordSplit: Int = 128,
+    val hasUnsavedWork: Boolean = false,
     val activeProjectName: String? = null,
     val projectHasChanges: Boolean = true,
     /** (name, lastModified) newest first — the Live Set. */
@@ -229,6 +247,8 @@ data class PlayRxActions(
     val onSequenceDelete: (String) -> Unit = {},
     val onSequenceLoopToggle: () -> Unit = {},
     val onSequenceGain: (Float) -> Unit = {},
+    val onSequenceResize: (Int) -> Unit = {},
+    val onSequenceCopy: () -> Unit = {},
     val onStepSelect: (Int) -> Unit = {},
     val onStepCellVelocity: (Float) -> Unit = {},
     val onStepCellOffset: (Float) -> Unit = {},
@@ -240,6 +260,9 @@ data class PlayRxActions(
     val onScaleSelect: (String) -> Unit = {},
     val onScaleOctave: (Int) -> Unit = {},
     val onScaleNote: (Int) -> Unit = {},
+    val onExportSong: (Boolean) -> Unit = {},
+    val onSongUndo: () -> Unit = {},
+    val onSongRedo: () -> Unit = {},
     val onSongClipPlace: (Int, Int) -> Unit = { _, _ -> },
     val onSongClipSelect: (String?) -> Unit = {},
     val onSongClipMove: (Int) -> Unit = {},
@@ -249,6 +272,18 @@ data class PlayRxActions(
     val onSongClipDelete: () -> Unit = {},
     val onSongZoom: (Int) -> Unit = {},
     val onProjectsToggle: () -> Unit = {},
+    val onOpenStarter: () -> Unit = {},
+    val onQueueProject: (String) -> Unit = {},
+    val onCancelQueuedProject: () -> Unit = {},
+    val onScenesToggle: () -> Unit = {},
+    val onSceneName: (String) -> Unit = {},
+    val onSaveScene: () -> Unit = {},
+    val onLaunchScene: (String) -> Unit = {},
+    val onCancelScene: () -> Unit = {},
+    val onRemoveScene: (String) -> Unit = {},
+    val onChordFollow: (Boolean) -> Unit = {},
+    val onMidiClockEnabled: (Boolean) -> Unit = {},
+    val onChordSplit: (Int) -> Unit = {},
     val onNewProjectName: (String) -> Unit = {},
     val onProjectSave: () -> Unit = {},
     val onProjectLoad: (String) -> Unit = {},

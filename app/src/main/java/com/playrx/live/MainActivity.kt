@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.FileProvider
+import com.playrx.live.audio.ArrangerStarter
+import com.playrx.live.audio.LiveScene
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.PlaybackEngine
 import com.playrx.live.audio.PadSample
@@ -26,12 +28,19 @@ import com.playrx.live.audio.RecordMode
 import com.playrx.live.audio.SampleBank
 import com.playrx.live.audio.SampleInfo
 import com.playrx.live.audio.SampleStore
+import com.playrx.live.audio.SongBounce
+import com.playrx.live.audio.SongTimeline
 import com.playrx.live.audio.WavWriter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.playrx.live.midi.MidiEngine
+import com.playrx.live.midi.MidiClockPulse
 import com.playrx.live.ui.PlayRxActions
 import com.playrx.live.ui.PlayRxScreen
 import com.playrx.live.ui.PlayRxState
@@ -117,6 +126,10 @@ class MainActivity : ComponentActivity() {
     private var projects by mutableStateOf(listOf<Pair<String, Long>>())
     private var recordings by mutableStateOf(listOf<String>())
     private var savedTake by mutableStateOf<String?>(null)
+    private var exportingSong by mutableStateOf(false)
+    private var songExportMessage by mutableStateOf<String?>(null)
+    private val songUndo = ArrayDeque<String>()
+    private val songRedo = ArrayDeque<String>()
     private var audioPreviewId by mutableStateOf<String?>(null)
     private var audioPreview: MediaPlayer? = null
     private var projectMessage by mutableStateOf<String?>(null)
@@ -134,6 +147,31 @@ class MainActivity : ComponentActivity() {
     private var mixerTab by mutableStateOf("Volumes")
     private var samplesSearch by mutableStateOf("")
     private var samplesCategory by mutableStateOf("All")
+    private var liveScenes by mutableStateOf(emptyList<LiveScene>())
+    private var activeSceneId by mutableStateOf<String?>(null)
+    private var queuedSceneId by mutableStateOf<String?>(null)
+    private var showScenes by mutableStateOf(false)
+    private var sceneName by mutableStateOf("")
+    private var followLiveChords by mutableStateOf(false)
+    private var midiClockEnabled by mutableStateOf(false)
+    private var chordSplit by mutableStateOf(128)
+    private var clockTempo by mutableStateOf<Float?>(null)
+    private var midiTransportStarted = false
+    private var chordCandidate: com.playrx.live.midi.ChordDetector.Chord? = null
+    private val commitChord = Runnable { engine.setLiveChord(chordCandidate) }
+    private var lastTempoRequest = 0L
+    private var requestedTempo = 120f
+    private var tempoRequest: java.util.concurrent.Future<*>? = null
+    private var projectRequest = 0
+    private var queuedProjectName by mutableStateOf<String?>(null)
+    private var preparingProject by mutableStateOf(false)
+    private val tempoWorker = Executors.newSingleThreadExecutor()
+    private val clockExpired = Runnable {
+        clockTempo = null
+        prepareClockTempo(bpm)
+    }
+    private lateinit var initialProjectRevision: ProjectRevision
+
     private var importTargetPad = 0
 
     private data class ProjectRevision(
@@ -145,11 +183,14 @@ class MainActivity : ComponentActivity() {
         val patterns: Int,
         val samples: Int,
         val song: Int,
+        val scenes: List<LiveScene>,
+        val chordFollow: Boolean,
+        val mixer: Int,
     )
 
     private fun projectRevision() = ProjectRevision(
         bpm, projectKeyMidi, masterVolume, defaultQuantizeBeats, defaultSnapToTempo,
-        patternVersion, sampleVersion, songVersion,
+        patternVersion, sampleVersion, songVersion, liveScenes, followLiveChords, mixerVersion,
     )
 
     private fun dismissStartupCue() {
@@ -160,12 +201,14 @@ class MainActivity : ComponentActivity() {
 
     private fun launchSampleImport() {
         if (sampleImportInProgress) return
+        if (queuedProjectName != null || preparingProject) clearProjectQueue()
         importTargetPad = selectedPad
         importPicker.launch("audio/*")
     }
 
     private fun openSampleSetup(id: String, pad: Int) {
         if (sampleList.none { it.id == id }) return
+        if (queuedProjectName != null || preparingProject) clearProjectQueue()
         sampleImportError = null
         sampleImportMessage = null
         val mode = if (SampleBank.isLoopPad(pad)) PlayMode.LOOP else PlayMode.ONE_SHOT
@@ -205,7 +248,7 @@ class MainActivity : ComponentActivity() {
                 val targetInfo = updated.copy(
                     category = SampleStore.categoryForColumn(SampleBank.columnOf(assignment.pad)),
                 )
-                engine.assignImportedSample(assignment.pad, decoded.frames, assignment, targetInfo)
+                engine.assignImportedSample(assignment.pad, decoded.pcm, assignment, targetInfo)
                 true
             }.getOrDefault(false)
             mainHandler.post {
@@ -264,7 +307,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshProjectLists() {
         projects = ProjectStore.list(this).map { it.name to it.lastModified }
         recordings = ProjectStore.recordingsDir(this).listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".wav") }
+            ?.filter { it.isFile && (it.name.endsWith(".wav") || it.name.endsWith(".zip")) }
             ?.sortedByDescending { it.lastModified() }
             ?.map { it.name } ?: emptyList()
     }
@@ -283,17 +326,23 @@ class MainActivity : ComponentActivity() {
             sequencesJson = engine.sequenceStore.toJson(),
             songJson = engine.songTimeline.toJson(),
             assignmentsJson = assignments,
+            liveScenes = liveScenes,
+            followLiveChords = followLiveChords,
+            mixer = engine.snapshotMixer(),
+            activeSequenceId = engine.selectedSequence()?.id,
         )
     }
 
     private fun loadProject(name: String) {
+        clearProjectQueue()
+        tempoRequest?.cancel(false)
         val data = runCatching {
             val json = ProjectStore.load(this, name) ?: return@runCatching null
             val project = ProjectFile.fromJson(json) ?: return@runCatching null
             val samples = sampleList.associateBy { it.id }
             val loaded = engine.loadProject(project) resolve@{ sampleId ->
                 val info = samples[sampleId] ?: return@resolve null
-                SampleStore.decodeStored(this, info)?.let { it.frames to info }
+                SampleStore.decodeStored(this, info)?.let { it.pcm to info }
             }
             project.takeIf { loaded }
         }.getOrNull()
@@ -302,14 +351,43 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        resetTransportUi()
+        applyProjectUi(data, name, keepPlaying = false)
+    }
+
+    private fun applyProjectUi(data: ProjectData, name: String, keepPlaying: Boolean) {
+        if (!keepPlaying) resetTransportUi()
+        else {
+            selectedTab = "LOOP"
+            selectedPanel = null
+            editPattern = false
+            showScenes = false
+            isPlaying = engine.isPlaying
+        }
         bpm = data.bpm
+        requestedTempo = engine.bpm
         projectKeyMidi = engine.projectKeyMidi ?: 0
         masterVolume = data.masterVolume
         defaultQuantizeBeats = data.defaultQuantizeBeats
         defaultSnapToTempo = data.defaultSnapToTempo
+        liveScenes = data.liveScenes
+        followLiveChords = data.followLiveChords
+        data.mixer?.fx?.let { fx ->
+            delayOn = fx.delayEnabled
+            delayDivisionBeats = fx.delayDivisionBeats
+            delayMix = fx.delayMix
+            delayFeedback = fx.delayFeedback
+            beatRepeat = fx.beatRepeat.label
+            beatRepeatMix = fx.beatRepeatMix
+            masterFilterCutoffHz = fx.masterFilterCutoffHz
+            columnSends = fx.columnSends
+            columnFilters = fx.columnFilterCutoffHz
+            mixerVersion++
+        }
         selectedStep = -1
         selectedClipId = null
+        songUndo.clear()
+        songRedo.clear()
+        songExportMessage = null
         sampleTempoDetectResult = null
         sampleVersion++
         songVersion++
@@ -319,6 +397,140 @@ class MainActivity : ComponentActivity() {
         newProjectName = ""
         projectMessage = "Loaded $name"
         showProjects = false
+    }
+
+    private fun queueProject(name: String) {
+        if (!isPlaying || engine.isRecording || engine.recordMode == RecordMode.SONG || preparingProject) return
+        clearProjectQueue()
+        val request = projectRequest
+        val samples = sampleList.associateBy { it.id }
+        val externalTempo = clockTempo
+        preparingProject = true
+        projectMessage = "Preparing $name…"
+        Thread({
+            val prepared = runCatching {
+                val data = ProjectStore.load(this, name)?.let(ProjectFile::fromJson) ?: return@runCatching null
+                engine.prepareProject(data.copy(name = name), externalTempo ?: data.bpm) resolve@{ id ->
+                    val info = samples[id] ?: return@resolve null
+                    SampleStore.decodeStored(this, info)?.let { it.pcm to info }
+                }
+            }.getOrNull()
+            mainHandler.post {
+                if (isDestroyed || request != projectRequest) return@post
+                preparingProject = false
+                if (prepared == null || !engine.queueProject(prepared)) {
+                    projectMessage = "Could not queue $name"
+                } else {
+                    queuedProjectName = name
+                    projectMessage = "Queued $name for the next bar"
+                    showProjects = false
+                }
+            }
+        }, "playrx-project-prepare").start()
+    }
+
+    private fun clearProjectQueue() {
+        projectRequest++
+        preparingProject = false
+        queuedProjectName = null
+        engine.cancelQueuedProject()
+    }
+
+    private fun openStarter() {
+        val starter = ArrangerStarter.project()
+        val name = ProjectStore.save(this, starter.name) { starter.copy(name = it) }
+        if (name == null) {
+            projectMessage = "Could not save the starter project"
+            return
+        }
+        selectedTab = "LOOP"
+        selectedPanel = null
+        editPattern = false
+        engine.setSongEnabled(false)
+        showScenes = false
+        loadProject(name)
+        dismissStartupCue()
+    }
+
+    private fun toggleScenes() {
+        showScenes = !showScenes
+        if (showScenes) {
+            showProjects = false
+            showProjectSettings = false
+        }
+    }
+
+    private fun saveScene() {
+        val sequence = engine.selectedSequence() ?: return
+        val name = sceneName.trim().take(32).ifBlank { "Scene ${liveScenes.size + 1}" }
+        liveScenes = liveScenes + LiveScene(
+            UUID.randomUUID().toString(), name, sequence.id, engine.activeLoopPads().sorted(),
+        )
+        sceneName = ""
+    }
+
+    private fun launchScene(id: String) {
+        val scene = liveScenes.firstOrNull { it.id == id } ?: return
+        if (queuedProjectName != null || preparingProject) clearProjectQueue()
+        if (engine.launchScene(scene)) {
+            dismissStartupCue()
+            isPlaying = engine.isPlaying
+        }
+    }
+
+    private fun prepareClockTempo(tempo: Float) {
+        requestedTempo = tempo
+        tempoRequest?.cancel(false)
+        tempoRequest = tempoWorker.submit { engine.setTempo(tempo) }
+    }
+
+    private fun receiveMidiPulse(pulse: MidiClockPulse) {
+        if (!midiClockEnabled || !pulse.isFresh(System.nanoTime())) return
+        engine.acceptMidiClock(pulse)
+        clockTempo = (pulse.bpm * 10).roundToInt() / 10f
+        mainHandler.removeCallbacks(clockExpired)
+        mainHandler.postDelayed(clockExpired, 500)
+        val now = System.nanoTime()
+        if (abs(requestedTempo - pulse.bpm) >= 0.6f && now - lastTempoRequest >= 650_000_000L) {
+            lastTempoRequest = now
+            prepareClockTempo(clockTempo ?: pulse.bpm)
+        }
+    }
+
+    private fun setExternalClock(enabled: Boolean) {
+        midiClockEnabled = enabled
+        engine.setMidiClockEnabled(enabled)
+        getPreferences(MODE_PRIVATE).edit().putBoolean("external_clock", enabled).apply()
+        if (!enabled) {
+            mainHandler.removeCallbacks(clockExpired)
+            clockExpired.run()
+            midiTransportStarted = false
+        }
+    }
+
+    private fun receiveMidiTransport(command: MidiEngine.Transport, beat: Double) {
+        if (command == MidiEngine.Transport.PLAY) {
+            if (!midiClockEnabled) {
+                engine.setPlaying(true)
+                isPlaying = true
+            }
+            return
+        }
+        if (!midiClockEnabled) return
+        when (command) {
+            MidiEngine.Transport.START, MidiEngine.Transport.CONTINUE -> {
+                if (command == MidiEngine.Transport.START || !midiTransportStarted) engine.seekMidiClock(beat)
+                engine.setPlaying(true)
+                isPlaying = true
+                midiTransportStarted = true
+            }
+            MidiEngine.Transport.STOP -> {
+                engine.setPlaying(false)
+                isPlaying = false
+            }
+            MidiEngine.Transport.POSITION -> engine.seekMidiClock(beat)
+            MidiEngine.Transport.PLAY -> Unit
+        }
     }
 
     private fun resetTransportUi() {
@@ -334,6 +546,12 @@ class MainActivity : ComponentActivity() {
 
     private fun applyRecordMode(mode: RecordMode) {
         val capturingSong = engine.recordMode == RecordMode.SONG
+        if (mode == RecordMode.DRUMS || mode == RecordMode.SONG) clearProjectQueue()
+        if (mode == RecordMode.SONG) {
+            songUndo.clear()
+            songRedo.clear()
+            songVersion++
+        }
         engine.setRecordMode(mode)
         if (capturingSong) songVersion++
         masterCaptureFull = engine.masterCaptureFull
@@ -383,6 +601,57 @@ class MainActivity : ComponentActivity() {
         }, "playrx-wav-export").start()
     }
 
+    private fun exportSong(stems: Boolean) {
+        if (exportingSong) return
+        val snapshot = buildProjectData(activeProjectName ?: "Untitled")
+        val library = sampleList.associateBy { it.id }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val name = if (stems) "song-stems-$stamp.zip" else "song-mix-$stamp.wav"
+        val file = File(ProjectStore.recordingsDir(this), name)
+        exportingSong = true
+        songExportMessage = if (stems) "Rendering stems…" else "Rendering mix…"
+        Thread({
+            val success = runCatching {
+                val decoded = mutableMapOf<String, Pair<com.playrx.live.audio.Pcm, SampleInfo>>()
+                SongBounce.export(file, stems, snapshot) resolve@{ id ->
+                    decoded[id]?.let { return@resolve it }
+                    val info = library[id] ?: return@resolve null
+                    SampleStore.decodeStored(applicationContext, info)?.let {
+                        (it.pcm to info).also { value -> decoded[id] = value }
+                    }
+                }
+            }.getOrDefault(false)
+            mainHandler.post {
+                if (isDestroyed) return@post
+                exportingSong = false
+                songExportMessage = if (success) "Exported $name" else "Could not export. Add clips or sequence hits and try again."
+                if (success) {
+                    savedTake = name
+                    refreshProjectLists()
+                }
+            }
+        }, "playrx-song-export").start()
+    }
+
+    private inline fun editSong(change: () -> Unit) {
+        val before = engine.songTimeline.toJson()
+        change()
+        if (engine.songTimeline.toJson() != before) {
+            if (songUndo.size == 30) songUndo.removeFirst()
+            songUndo.addLast(before)
+            songRedo.clear()
+            songVersion++
+        }
+    }
+
+    private fun restoreSongHistory(from: ArrayDeque<String>, to: ArrayDeque<String>) {
+        val saved = from.removeLastOrNull()?.let(SongTimeline::fromJson) ?: return
+        to.addLast(engine.songTimeline.toJson())
+        engine.songTimeline.loadFrom(saved)
+        selectedClipId = null
+        songVersion++
+    }
+
     private fun currentState(): PlayRxState {
         // Read the version counters so pad/column/step edits recompose.
         @Suppress("UNUSED_VARIABLE")
@@ -394,7 +663,7 @@ class MainActivity : ComponentActivity() {
         @Suppress("UNUSED_VARIABLE")
         val songV = songVersion
         val selectedSeq = engine.selectedSequence()
-        val stepCell = if (selectedStep in 0..15) engine.getStepCell(selectedPad, selectedStep)
+        val stepCell = if (selectedStep >= 0) engine.getStepCell(selectedPad, selectedStep)
             else com.playrx.live.audio.StepCell()
         return PlayRxState(
             chordText = chordText,
@@ -425,6 +694,7 @@ class MainActivity : ComponentActivity() {
             selectedSequenceId = selectedSeq?.id ?: "seq-1",
             selectedSequenceLoop = selectedSeq?.loop ?: true,
             selectedSequenceGain = selectedSeq?.gain ?: 1f,
+            sequenceBars = selectedSeq?.bars ?: 1,
             selectedStep = selectedStep,
             stepVelocity = stepCell.velocity,
             stepOffset = stepCell.offsetBeats,
@@ -436,10 +706,26 @@ class MainActivity : ComponentActivity() {
             scaleOctave = scaleOctave,
             songClips = engine.songTimeline.list(),
             selectedClipId = selectedClipId,
+            canUndoSong = songUndo.isNotEmpty(),
+            canRedoSong = songRedo.isNotEmpty(),
+            exportingSong = exportingSong,
+            songExportMessage = songExportMessage,
             songLengthBars = engine.songTimeline.lengthBars,
             songVisibleBars = songVisibleBars,
             songBar = ((transportBar - 1) % engine.songTimeline.lengthBars.coerceAtLeast(1)) + 1,
             showProjects = showProjects,
+            showScenes = showScenes,
+            liveScenes = liveScenes,
+            sceneName = sceneName,
+            activeSceneId = activeSceneId,
+            queuedSceneId = queuedSceneId,
+            queuedProjectName = queuedProjectName,
+            preparingProject = preparingProject,
+            followLiveChords = followLiveChords,
+            midiClockEnabled = midiClockEnabled,
+            clockTempo = clockTempo,
+            chordSplit = chordSplit,
+            hasUnsavedWork = projectRevision() != (savedProjectRevision ?: initialProjectRevision),
             projects = projects,
             activeProjectName = activeProjectName,
             projectHasChanges = savedProjectRevision != projectRevision(),
@@ -512,7 +798,7 @@ class MainActivity : ComponentActivity() {
             columnMuted = List(SampleBank.COLUMNS) { engine.isColumnMuted(it) },
             columnSolo = List(SampleBank.COLUMNS) { engine.isColumnSolo(it) },
             steps = List(SampleBank.PAD_COUNT) { pad ->
-                List(16) { step -> engine.getStep(pad, step) }
+                List(selectedSeq?.totalSteps ?: 16) { step -> selectedSeq?.cell(pad, step)?.on == true }
             },
         )
     }
@@ -556,6 +842,28 @@ class MainActivity : ComponentActivity() {
 
     private fun actions(): PlayRxActions = PlayRxActions(
         onDismissStartupCue = ::dismissStartupCue,
+        onOpenStarter = ::openStarter,
+        onQueueProject = ::queueProject,
+        onCancelQueuedProject = ::clearProjectQueue,
+        onScenesToggle = ::toggleScenes,
+        onSceneName = { sceneName = it },
+        onSaveScene = ::saveScene,
+        onLaunchScene = ::launchScene,
+        onCancelScene = engine::cancelQueuedScene,
+        onRemoveScene = { id ->
+            if (id == queuedSceneId) engine.cancelQueuedScene()
+            liveScenes = liveScenes.filterNot { it.id == id }
+        },
+        onChordFollow = { enabled ->
+            followLiveChords = enabled
+            engine.setFollowLiveChords(enabled)
+        },
+        onMidiClockEnabled = ::setExternalClock,
+        onChordSplit = { split ->
+            chordSplit = split
+            midiEngine.setChordSplit(split)
+            getPreferences(MODE_PRIVATE).edit().putInt("chord_split", split).apply()
+        },
         onPadClick = { pad ->
             if (editPattern) {
                 selectedPad = pad
@@ -573,6 +881,7 @@ class MainActivity : ComponentActivity() {
         onPlayToggle = ::togglePlayback,
         onStop = {
             stopAudioPreview()
+            clearProjectQueue()
             engine.stopAll()
             if (engine.recordMode == RecordMode.SONG) songVersion++
             resetTransportUi()
@@ -587,7 +896,7 @@ class MainActivity : ComponentActivity() {
         },
         onBpmChange = {
             bpm = it
-            engine.setTempo(it)
+            if (clockTempo == null) prepareClockTempo(it)
         },
         onVolumeChange = {
             masterVolume = it
@@ -596,44 +905,54 @@ class MainActivity : ComponentActivity() {
         onDelayChange = {
             delayOn = it
             engine.setDelayEnabled(it)
+            mixerVersion++
         },
         onDelayDivision = {
             delayDivisionBeats = it
             engine.setDelayDivision(it)
+            mixerVersion++
         },
         onDelayMix = {
             delayMix = it
             engine.setDelayMix(it)
+            mixerVersion++
         },
         onDelayFeedback = {
             delayFeedback = it
             engine.setDelayFeedback(it)
+            mixerVersion++
         },
         onBeatRepeat = {
             beatRepeat = it
             engine.setBeatRepeat(com.playrx.live.audio.BeatRepeat.fromLabel(it))
+            mixerVersion++
         },
         onBeatRepeatMix = {
             beatRepeatMix = it
             engine.setBeatRepeatMix(it)
+            mixerVersion++
         },
         onMasterFilterCutoff = {
             masterFilterCutoffHz = it
             engine.setMasterFilterCutoff(it)
+            mixerVersion++
         },
         onColumnSend = { col, value ->
             columnSends = columnSends.mapIndexed { i, v -> if (i == col) value else v }
             engine.setColumnSend(col, value)
+            mixerVersion++
         },
         onColumnFilter = { col, hz ->
             columnFilters = columnFilters.mapIndexed { i, v -> if (i == col) hz else v }
             engine.setColumnFilter(col, hz)
+            mixerVersion++
         },
         onMixerTab = { mixerTab = it },
         onXy = { x, y ->
             engine.setXy(x, y)
             masterFilterCutoffHz = engine.fxState.masterFilterCutoffHz
             delayMix = engine.fxState.delayMix
+            mixerVersion++
         },
         onEditToggle = { editPattern = !editPattern },
         onTabSelect = selectTab@{ tab ->
@@ -641,6 +960,7 @@ class MainActivity : ComponentActivity() {
             dismissSampleSetup()
             showProjects = false
             showProjectSettings = false
+            showScenes = false
             if (selectedTab != tab) {
                 selectedTab = tab
                 selectedPanel = null
@@ -810,6 +1130,7 @@ class MainActivity : ComponentActivity() {
             if (sampleAssignInProgress) return@openSettings
             dismissSampleSetup()
             showProjects = false
+            showScenes = false
             showProjectSettings = !showProjectSettings
         },
         onDeleteSample = { id ->
@@ -843,7 +1164,10 @@ class MainActivity : ComponentActivity() {
             patternVersion++
         },
         onSequenceDelete = { id ->
-            engine.deleteSequence(id)
+            if (engine.deleteSequence(id)) {
+                if (liveScenes.any { it.id == queuedSceneId && it.sequenceId == id }) engine.cancelQueuedScene()
+                liveScenes = liveScenes.filterNot { it.sequenceId == id }
+            }
             selectedStep = -1
             patternVersion++
         },
@@ -854,6 +1178,19 @@ class MainActivity : ComponentActivity() {
                 patternVersion++
             }
         },
+        onSequenceResize = { bars ->
+            if (engine.resizeSequence(bars)) {
+                selectedStep = -1
+                patternVersion++
+            } else {
+                Toast.makeText(this, "Clear the last bar before removing it", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onSequenceCopy = {
+            engine.duplicateSequence()
+            selectedStep = -1
+            patternVersion++
+        },
         onSequenceGain = { gain ->
             engine.setSequenceGain(gain)
             patternVersion++
@@ -862,35 +1199,35 @@ class MainActivity : ComponentActivity() {
             selectedStep = step
         },
         onStepCellVelocity = { v ->
-            if (selectedStep in 0..15) {
+            if (selectedStep >= 0) {
                 val cur = engine.getStepCell(selectedPad, selectedStep)
                 engine.setStepCell(selectedPad, selectedStep, cur.copy(velocity = v))
                 patternVersion++
             }
         },
         onStepCellOffset = { v ->
-            if (selectedStep in 0..15) {
+            if (selectedStep >= 0) {
                 val cur = engine.getStepCell(selectedPad, selectedStep)
                 engine.setStepCell(selectedPad, selectedStep, cur.copy(offsetBeats = v))
                 patternVersion++
             }
         },
         onStepCellDuration = { v ->
-            if (selectedStep in 0..15) {
+            if (selectedStep >= 0) {
                 val cur = engine.getStepCell(selectedPad, selectedStep)
                 engine.setStepCell(selectedPad, selectedStep, cur.copy(durationBeats = v))
                 patternVersion++
             }
         },
         onStepCellRoll = { roll ->
-            if (selectedStep in 0..15) {
+            if (selectedStep >= 0) {
                 val cur = engine.getStepCell(selectedPad, selectedStep)
                 engine.setStepCell(selectedPad, selectedStep, cur.copy(roll = roll))
                 patternVersion++
             }
         },
         onStepCellPitch = { pitch ->
-            if (selectedStep in 0..15) {
+            if (selectedStep >= 0) {
                 val cur = engine.getStepCell(selectedPad, selectedStep)
                 engine.setStepCell(selectedPad, selectedStep, cur.copy(pitchSemitones = pitch))
                 patternVersion++
@@ -905,6 +1242,7 @@ class MainActivity : ComponentActivity() {
             if (sampleAssignInProgress) return@openProjects
             dismissSampleSetup()
             showProjectSettings = false
+            showScenes = false
             showProjects = !showProjects
             if (showProjects) refreshProjectLists()
         },
@@ -931,7 +1269,7 @@ class MainActivity : ComponentActivity() {
             if (file.exists()) {
                 val uri = FileProvider.getUriForFile(this, "com.playrx.live.fileprovider", file)
                 val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "audio/wav"
+                    type = if (fileName.endsWith(".zip")) "application/zip" else "audio/wav"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
@@ -967,56 +1305,65 @@ class MainActivity : ComponentActivity() {
             engine.playNote(midi, pad = selectedPad)
             if (engine.isRecording) patternVersion++
         },
+        onExportSong = ::exportSong,
+        onSongUndo = { restoreSongHistory(songUndo, songRedo) },
+        onSongRedo = { restoreSongHistory(songRedo, songUndo) },
         onSongClipPlace = { track, bar ->
-            val clip = engine.songTimeline.addClip(
-                track, bar, 1, selectedPad, SampleBank.PAD_NAMES[selectedPad],
-            )
-            selectedClipId = clip?.id
-            songVersion++
+            editSong {
+                val clip = engine.songTimeline.addClip(
+                    track, bar, 1, selectedPad, SampleBank.PAD_NAMES[selectedPad],
+                )
+                selectedClipId = clip?.id
+            }
         },
         onSongClipSelect = { id ->
             selectedClipId = id
         },
         onSongClipMove = { delta ->
-            val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
-            if (clip != null) {
-                engine.songTimeline.moveClip(clip.id, clip.track, clip.startBar + delta)
-                songVersion++
+            editSong {
+                val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
+                if (clip != null) {
+                    engine.songTimeline.moveClip(clip.id, clip.track, clip.startBar + delta)
+                }
             }
         },
         onSongClipLength = { delta ->
-            val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
-            if (clip != null) {
-                engine.songTimeline.resizeClip(clip.id, clip.lengthBars + delta)
-                songVersion++
+            editSong {
+                val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
+                if (clip != null) {
+                    engine.songTimeline.resizeClip(clip.id, clip.lengthBars + delta)
+                }
             }
         },
         onSongClipDuplicate = {
-            val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
-            if (clip != null) {
-                // First free slot of the same length at/after the clip end.
-                var bar = clip.endBar + 1
-                var dup: com.playrx.live.audio.SongClip? = null
-                while (bar + clip.lengthBars - 1 <= engine.songTimeline.lengthBars && dup == null) {
-                    dup = engine.songTimeline.duplicateClip(clip.id, bar)
-                    bar++
+            editSong {
+                val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
+                if (clip != null) {
+                    // First free slot of the same length at/after the clip end.
+                    var bar = clip.endBar + 1
+                    var dup: com.playrx.live.audio.SongClip? = null
+                    while (bar + clip.lengthBars - 1 <= engine.songTimeline.lengthBars && dup == null) {
+                        dup = engine.songTimeline.duplicateClip(clip.id, bar)
+                        bar++
+                    }
+                    selectedClipId = dup?.id ?: selectedClipId
                 }
-                selectedClipId = dup?.id ?: selectedClipId
-                songVersion++
             }
         },
         onSongClipSplit = {
-            val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
-            if (clip != null && clip.lengthBars >= 2) {
-                engine.songTimeline.splitClip(clip.id, clip.startBar + clip.lengthBars / 2)
-                songVersion++
+            editSong {
+                val clip = engine.songTimeline.list().firstOrNull { it.id == selectedClipId }
+                if (clip != null && clip.lengthBars >= 2) {
+                    engine.songTimeline.splitClip(clip.id, clip.startBar + clip.lengthBars / 2)
+                }
             }
         },
         onSongClipDelete = {
-            if (selectedClipId != null) {
-                engine.songTimeline.removeClip(selectedClipId!!)
-                selectedClipId = null
-                songVersion++
+            editSong {
+                if (selectedClipId != null) {
+                    engine.songTimeline.removeClip(selectedClipId!!)
+                    selectedClipId = null
+                }
             }
         },
         onSongZoom = { bars ->
@@ -1060,6 +1407,29 @@ class MainActivity : ComponentActivity() {
         showStartupCue = !getPreferences(MODE_PRIVATE).getBoolean("dismissed_first_pad_hint", false)
         importTargetPad = savedInstanceState?.getInt("importTargetPad") ?: 0
         engine = PlaybackEngine()
+        val preferences = getPreferences(MODE_PRIVATE)
+        midiClockEnabled = preferences.getBoolean("external_clock", false)
+        chordSplit = preferences.getInt("chord_split", 128)
+        engine.setMidiClockEnabled(midiClockEnabled)
+        initialProjectRevision = projectRevision()
+        engine.onProjectSwitched = { project ->
+            mainHandler.post {
+                if (queuedProjectName != project.name) return@post
+                tempoRequest?.cancel(false)
+                queuedProjectName = null
+                applyProjectUi(project, project.name, keepPlaying = true)
+            }
+        }
+        engine.onSceneChanged = { active, queued ->
+            mainHandler.post {
+                if (activeSceneId != active) {
+                    activeSceneId = active
+                    selectedStep = -1
+                }
+                queuedSceneId = queued
+                isPlaying = engine.isPlaying
+            }
+        }
         engine.setProjectKey(projectKeyMidi)
         sampleList = SampleStore.loadManifest(this)
         engine.setTempo(bpm)
@@ -1088,29 +1458,30 @@ class MainActivity : ComponentActivity() {
         engine.start()
 
         midiEngine = MidiEngine(this)
+        midiEngine.setChordSplit(chordSplit)
         midiEngine.onChordChanged = { chord ->
-            mainHandler.post {
-                chordText = chord?.name ?: "No chord"
-            }
+            chordText = chord?.name ?: "No chord"
+            chordCandidate = chord
+            mainHandler.removeCallbacks(commitChord)
+            if (chord != null) mainHandler.postDelayed(commitChord, 35)
         }
         midiEngine.onDeviceStatus = { status ->
-            mainHandler.post { midiStatus = status }
-        }
-        midiEngine.onTransport = { transport ->
-            if (transport == MidiEngine.Transport.PLAY) {
-                mainHandler.post {
-                    engine.setPlaying(true)
-                    isPlaying = true
-                }
+            midiStatus = status
+            if (!status.startsWith("Connected:")) {
+                engine.clearLiveChord()
+                if (midiClockEnabled) clockExpired.run()
             }
         }
+        midiEngine.onClockPulse = ::receiveMidiPulse
+        midiEngine.onTransport = ::receiveMidiTransport
 
         setContent {
-            BackHandler(sampleSetup != null || showProjects || showProjectSettings || selectedPanel != null) {
+            BackHandler(sampleSetup != null || showProjects || showProjectSettings || showScenes || selectedPanel != null) {
                 when {
                     sampleSetup != null -> dismissSampleSetup()
                     showProjects -> showProjects = false
                     showProjectSettings -> showProjectSettings = false
+                    showScenes -> showScenes = false
                     else -> {
                         selectedPanel = null
                         editPattern = false
@@ -1131,6 +1502,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         stopAudioPreview()
         midiEngine.close()
+        mainHandler.removeCallbacks(clockExpired)
+        mainHandler.removeCallbacks(commitChord)
+        tempoWorker.shutdownNow()
         engine.stop()
         super.onDestroy()
     }

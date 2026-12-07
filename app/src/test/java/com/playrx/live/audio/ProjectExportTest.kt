@@ -76,7 +76,7 @@ class ProjectExportTest {
         assertEquals(setOf(0, 1), engine.importedPadIds())
 
         assertTrue(engine.loadProject(loaded) { id ->
-            if (id == "saved") raw to info(id) else null
+            if (id == "saved") Pcm(raw) to info(id) else null
         })
         assertEquals(setOf(2), engine.importedPadIds())
         assertEquals("saved", engine.importedSampleName(2))

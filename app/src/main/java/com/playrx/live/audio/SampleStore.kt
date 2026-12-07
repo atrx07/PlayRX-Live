@@ -72,12 +72,11 @@ object SampleStore {
             ?: "sample-${System.currentTimeMillis()}"
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(80)
         val fileName = "${UUID.randomUUID()}_$safeName"
-        val decoded = SampleEngine.parseWav(bytes) ?: SampleDecoder.decodeToPcm(context, uri)?.let {
-            SampleEngine.WavData(it.sampleRate, it.channels, it.frames)
-        } ?: return null
+        val decoded = SampleEngine.parseWav(bytes) ?: SampleDecoder.decodeToPcm(context, uri) ?: return null
         if (decoded.frames.isEmpty()) return null
 
-        val key = SampleEngine.detectKey(decoded.frames, decoded.sampleRate)
+        val analysis = decoded.pcm.analysisFrames()
+        val key = SampleEngine.detectKey(analysis, decoded.sampleRate)
         val info = SampleInfo(
             id = fileName,
             name = displayName,
@@ -85,7 +84,7 @@ object SampleStore {
             sampleRate = decoded.sampleRate,
             channels = decoded.channels,
             frames = decoded.frames.size,
-            originalBpm = SampleEngine.detectBpm(decoded.frames, decoded.sampleRate),
+            originalBpm = SampleEngine.detectBpm(analysis, decoded.sampleRate),
             originalKeyMidi = key?.pitchClass,
             category = category,
             originalKeyMode = key?.mode,
@@ -101,15 +100,14 @@ object SampleStore {
         return info
     }
 
-    /** Decode a stored sample back to mono float frames. */
+    /** Decode a stored sample back to planar PCM. */
     fun decodeStored(context: Context, info: SampleInfo): SampleEngine.WavData? {
         val file = sampleFile(context, info)
         if (!file.exists()) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val wav = SampleEngine.parseWav(bytes)
         if (wav != null) return wav
-        val decoded = SampleDecoder.decodeToPcm(context, Uri.fromFile(file)) ?: return null
-        return SampleEngine.WavData(decoded.sampleRate, decoded.channels, decoded.frames)
+        return SampleDecoder.decodeToPcm(context, Uri.fromFile(file))
     }
 
     fun categoryForColumn(col: Int): SampleCategory = when (col) {

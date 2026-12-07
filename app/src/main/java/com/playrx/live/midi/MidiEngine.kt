@@ -4,121 +4,137 @@ import android.content.Context
 import android.media.midi.MidiDevice
 import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
+import android.media.midi.MidiOutputPort
 import android.media.midi.MidiReceiver
 import android.os.Handler
 import android.os.Looper
 
-/**
- * USB MIDI input (Phase 1 scope). Bluetooth MIDI is explicitly out of scope
- * until Phase 3 — see docs/ROADMAP.md.
- *
- * Listens for Note On/Off and Control Change on every channel, keeps the set
- * of currently held notes, and reports chord changes via [onChordChanged]
- * and transport events via [onTransport]. The chord zone is configurable:
- * by default every channel is listened to, and the app should later let the
- * user restrict detection to the keyboard's left/chord zone (see docs/PSR-SX.md).
- */
-class MidiEngine(private val context: Context) {
+class MidiEngine(context: Context) {
+    enum class Transport { PLAY, START, CONTINUE, STOP, POSITION }
 
     var onChordChanged: ((ChordDetector.Chord?) -> Unit)? = null
-    var onTransport: ((Transport) -> Unit)? = null
+    var onTransport: ((Transport, Double) -> Unit)? = null
+    var onClockPulse: ((MidiClockPulse) -> Unit)? = null
     var onDeviceStatus: ((String) -> Unit)? = null
 
-    enum class Transport { PLAY, PAUSE, STOP, RECORD_TOGGLE }
+    private val manager = context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
+    private val main = Handler(Looper.getMainLooper())
+    private var generation = 0
+    private var device: MidiDevice? = null
+    private var port: MidiOutputPort? = null
 
-    private val midiManager: MidiManager? =
-        context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
-
-    private val heldNotes = mutableSetOf<Int>()
-    private var openDevice: MidiDevice? = null
-    // NOTE: to RECEIVE from a keyboard you open an OUTPUT port on the device
-    // (a MidiSender) and connect your receiver to it. An input port is for
-    // SENDING to the device, and it has no connect() method — using it here
-    // was a compile error (and would have been wrong at runtime too).
-    private var openPort: android.media.midi.MidiOutputPort? = null
-
+    private val held = mutableSetOf<Int>()
+    private var lowestLeadNote = 128
+    private var clock = MidiBeatClock()
+    private val stream = MidiStream { status, first, second, timestamp ->
+        when (status) {
+            0xf8 -> clock.tick(timestamp)?.let { pulse -> deliver { onClockPulse?.invoke(pulse) } }
+            0xfa -> {
+                clock.start()
+                transport(Transport.START)
+            }
+            0xfb -> {
+                clock.resume()
+                transport(Transport.CONTINUE)
+            }
+            0xfc -> {
+                clock.stop()
+                transport(Transport.STOP)
+            }
+            0xf2 -> {
+                clock.position(first + (second shl 7))
+                transport(Transport.POSITION)
+            }
+            else -> when (status shr 4) {
+                8, 9 -> {
+                    val note = (status and 15) * 128 + first
+                    if (status shr 4 == 9 && second > 0) held.add(note) else held.remove(note)
+                    reportChord()
+                }
+                11 -> if (first == 120 || first == 123) {
+                    held.removeAll { it / 128 == (status and 15) }
+                    reportChord()
+                } else if (first == 0x7a && second > 0) transport(Transport.PLAY)
+            }
+        }
+    }
     private val receiver = object : MidiReceiver() {
         override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-            var i = offset
-            val end = offset + count
-            while (i < end) {
-                val status = msg[i].toInt() and 0xFF
-                val type = status and 0xF0
-                when (type) {
-                    0x90 -> { // Note On (velocity 0 == Note Off)
-                        if (i + 2 < end) {
-                            val note = msg[i + 1].toInt() and 0xFF
-                            val velocity = msg[i + 2].toInt() and 0xFF
-                            if (velocity == 0) noteOff(note) else noteOn(note)
-                            i += 3
-                        } else i = end
-                    }
-                    0x80 -> { // Note Off
-                        if (i + 2 < end) {
-                            noteOff(msg[i + 1].toInt() and 0xFF)
-                            i += 3
-                        } else i = end
-                    }
-                    0xB0 -> { // Control Change — transport is MIDI-learned later
-                        if (i + 2 < end) {
-                            handleControlChange(
-                                msg[i + 1].toInt() and 0xFF,
-                                msg[i + 2].toInt() and 0xFF,
-                            )
-                            i += 3
-                        } else i = end
-                    }
-                    else -> i += 1 // Skip unsupported / running-status bytes for now
-                }
+            synchronized(this@MidiEngine) {
+                stream.accept(msg, offset, count, if (timestamp == 0L) System.nanoTime() else timestamp)
+            }
+        }
+    }
+    private val devices = object : MidiManager.DeviceCallback() {
+        override fun onDeviceRemoved(info: MidiDeviceInfo) {
+            if (device?.info?.id == info.id) {
+                closeDevice()
+                onDeviceStatus?.invoke("MIDI disconnected")
             }
         }
     }
 
-    fun listDevices(): List<MidiDeviceInfo> =
-        midiManager?.devices?.toList().orEmpty()
+    init { manager?.registerDeviceCallback(devices, main) }
 
-    fun open(deviceInfo: MidiDeviceInfo) {
-        midiManager?.openDevice(deviceInfo, { device ->
-            openDevice = device
-            openPort = device?.openOutputPort(0)
-            openPort?.connect(receiver)
-            Handler(Looper.getMainLooper()).post {
-                onDeviceStatus?.invoke("Connected: ${deviceInfo.properties.getString(MidiDeviceInfo.PROPERTY_NAME)}")
+    @Synchronized
+    fun setChordSplit(firstLeadNote: Int) {
+        lowestLeadNote = firstLeadNote
+        reportChord()
+    }
+
+    fun listDevices(): List<MidiDeviceInfo> = manager?.devices?.toList().orEmpty()
+
+    fun open(info: MidiDeviceInfo) {
+        closeDevice()
+        val request = generation
+        manager?.openDevice(info, { opened ->
+            if (request != generation) {
+                opened?.close()
+            } else {
+                device = opened
+                val output = info.ports.firstOrNull { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
+                port = output?.let { opened?.openOutputPort(it.portNumber) }
+                port?.connect(receiver)
+                onDeviceStatus?.invoke(
+                    if (port == null) "Could not open MIDI output"
+                    else "Connected: ${info.properties.getString(MidiDeviceInfo.PROPERTY_NAME)}",
+                )
             }
-        }, Handler(Looper.getMainLooper()))
+        }, main)
     }
 
     fun close() {
-        runCatching { openPort?.disconnect(receiver) }
-        runCatching { openPort?.close() }
-        runCatching { openDevice?.close() }
-        openPort = null
-        openDevice = null
-        heldNotes.clear()
+        manager?.unregisterDeviceCallback(devices)
+        closeDevice()
     }
 
-    private fun noteOn(note: Int) {
-        heldNotes.add(note)
-        emitChord()
-    }
-
-    private fun noteOff(note: Int) {
-        heldNotes.remove(note)
-        emitChord()
-    }
-
-    private fun emitChord() {
-        val chord = ChordDetector.detect(heldNotes)
-        Handler(Looper.getMainLooper()).post { onChordChanged?.invoke(chord) }
-    }
-
-    private fun handleControlChange(controller: Int, value: Int) {
-        // Placeholder mapping — real MIDI-learn replaces this in Phase 2.
-        // CC 64 (sustain pedal) down = play, up = pause is NOT assumed here;
-        // transport must be explicitly learned by the user. See docs/MIDI-MAP.md.
-        if (value == 0) return
-        when (controller) {
-            0x7A -> onTransport?.invoke(Transport.PLAY) // placeholder only
+    private fun closeDevice() {
+        synchronized(this) {
+            generation++
+            held.clear()
+            stream.reset()
+            clock = MidiBeatClock()
         }
+        runCatching { port?.disconnect(receiver) }
+        runCatching { port?.close() }
+        runCatching { device?.close() }
+        port = null
+        device = null
+        onChordChanged?.invoke(null)
+    }
+
+    private fun reportChord() {
+        val chord = ChordDetector.detect(held.map { it % 128 }.filter { it < lowestLeadNote }.toSet())
+        deliver { onChordChanged?.invoke(chord) }
+    }
+
+    private fun transport(command: Transport) {
+        val beat = clock.beat
+        deliver { onTransport?.invoke(command, beat) }
+    }
+
+    private fun deliver(action: () -> Unit) {
+        val request = generation
+        main.post { if (request == generation) action() }
     }
 }

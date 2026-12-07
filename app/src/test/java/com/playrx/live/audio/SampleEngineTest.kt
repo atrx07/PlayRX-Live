@@ -341,10 +341,10 @@ class SampleEngineTest {
     }
 
     @Test
-    fun timeStretch_nearOneSkipsStretch() {
+    fun timeStretch_nearOneStillMatchesDuration() {
         val input = SampleEngine.sineTone(440.0, 1.0)
         val out = SampleEngine.timeStretch(input, 1.01)
-        assertEquals(input.size, out.size)
+        assertEquals((input.size / 1.01).toInt(), out.size)
     }
 
     // ---- Tempo-stretch audit tests, 2026-11-02 ----

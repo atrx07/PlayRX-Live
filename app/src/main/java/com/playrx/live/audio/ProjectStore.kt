@@ -38,6 +38,10 @@ data class ProjectData(
     val songJson: String,
     /** One object per assigned pad: {"pad":0,"sampleId":"..","assignment":{...}}. */
     val assignmentsJson: String,
+    val liveScenes: List<LiveScene> = emptyList(),
+    val followLiveChords: Boolean = false,
+    val mixer: ProjectMix? = null,
+    val activeSequenceId: String? = null,
 )
 
 object ProjectFile {
@@ -96,7 +100,12 @@ object ProjectFile {
         sb.append("\"defaultSnap\":").append(data.defaultSnapToTempo).append(",")
         sb.append("\"sequences\":").append(data.sequencesJson).append(",")
         sb.append("\"song\":").append(data.songJson).append(",")
-        sb.append("\"assignments\":").append(data.assignmentsJson).append("}")
+        sb.append("\"assignments\":").append(data.assignmentsJson).append(",")
+        sb.append("\"scenes\":").append(LiveSceneFile.write(data.liveScenes)).append(",")
+        sb.append("\"followLiveChords\":").append(data.followLiveChords)
+        data.mixer?.let { sb.append(",\"mixer\":").append(it.toJson()) }
+        data.activeSequenceId?.let { sb.append(",\"activeSequence\":\"").append(it).append("\"") }
+        sb.append("}")
         return sb.toString()
     }
 
@@ -114,7 +123,7 @@ object ProjectFile {
         return null
     }
 
-    private fun balancedSection(json: String, field: String): String? {
+    internal fun balancedSection(json: String, field: String): String? {
         val key = "\"$field\":"
         val start = json.indexOf(key)
         if (start < 0) return null
@@ -152,6 +161,10 @@ object ProjectFile {
             sequencesJson = balancedSection(json, "sequences") ?: "[]",
             songJson = balancedSection(json, "song") ?: "{\"lengthBars\":16,\"clips\":[]}",
             assignmentsJson = balancedSection(json, "assignments") ?: "[]",
+            liveScenes = LiveSceneFile.read(balancedSection(json, "scenes") ?: "[]"),
+            followLiveChords = json.contains("\"followLiveChords\":true"),
+            mixer = balancedSection(json, "mixer")?.let(ProjectMix::fromJson),
+            activeSequenceId = stringField(json, "activeSequence"),
         )
     }
 
