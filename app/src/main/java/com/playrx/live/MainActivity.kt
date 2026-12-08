@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
     private var transportBar by mutableStateOf(1)
     private var transportBeat by mutableStateOf(1)
     private var barProgress by mutableStateOf(0f)
+    private var showMidiSetup by mutableStateOf(false)
     private var showProjectSettings by mutableStateOf(false)
     private var defaultQuantizeBeats by mutableStateOf(4f)
     private var defaultSnapToTempo by mutableStateOf(true)
@@ -686,6 +687,7 @@ class MainActivity : ComponentActivity() {
             transportBar = transportBar,
             transportBeat = transportBeat,
             barProgress = barProgress,
+            showMidiSetup = showMidiSetup,
             showProjectSettings = showProjectSettings,
             defaultQuantizeBeats = defaultQuantizeBeats,
             defaultSnapToTempo = defaultSnapToTempo,
@@ -886,7 +888,9 @@ class MainActivity : ComponentActivity() {
             if (engine.recordMode == RecordMode.SONG) songVersion++
             resetTransportUi()
         },
+        onMidiSetupToggle = { showMidiSetup = !showMidiSetup },
         onConnectMidi = {
+            showMidiSetup = true
             val devices = midiEngine.listDevices()
             if (devices.isNotEmpty()) {
                 midiEngine.open(devices.first())

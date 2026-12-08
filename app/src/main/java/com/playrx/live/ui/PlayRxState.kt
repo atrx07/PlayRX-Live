@@ -40,6 +40,7 @@ data class PlayRxState(
     val transportBeat: Int = 1,
     val barProgress: Float = 0f,
     /** Project settings overlay (gear menu) open or not. */
+    val showMidiSetup: Boolean = false,
     val showProjectSettings: Boolean = false,
     /** Project defaults for newly assigned loops. */
     val defaultQuantizeBeats: Float = 4f,
@@ -182,6 +183,7 @@ data class PlayRxActions(
     val onPadSelect: (Int) -> Unit = {},
     val onPlayToggle: () -> Unit = {},
     val onStop: () -> Unit = {},
+    val onMidiSetupToggle: () -> Unit = {},
     val onConnectMidi: () -> Unit = {},
     val onBpmChange: (Float) -> Unit = {},
     val onVolumeChange: (Float) -> Unit = {},

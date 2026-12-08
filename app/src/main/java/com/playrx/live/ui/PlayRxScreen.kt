@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -174,35 +175,7 @@ internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) 
                 value = state.bpm, onValueChange = actions.onBpmChange, valueRange = ProjectTempoRange,
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Follow USB MIDI clock", color = TextMain)
-                    if (state.midiClockEnabled) {
-                        Text(
-                            state.clockTempo?.let { "${bpmText(it)} BPM from MIDI" } ?: "Waiting for clock · using project BPM",
-                            color = TextDim, style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                Switch(checked = state.midiClockEnabled, onCheckedChange = actions.onMidiClockEnabled)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Follow played chords", color = TextMain)
-                    if (state.followLiveChords) Text(
-                        "Built-in bass, synth and pad parts", color = TextDim,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(checked = state.followLiveChords, onCheckedChange = actions.onChordFollow)
-            }
-            if (state.followLiveChords) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Chord notes", Modifier.weight(1f))
-                    ChoiceButton("Full keyboard", state.chordSplit == 128) { actions.onChordSplit(128) }
-                    ChoiceButton("Below C4", state.chordSplit == 60) { actions.onChordSplit(60) }
-                }
-            }
+            MidiControls(state, actions)
             Text("Project key: ${pitchName(state.projectKeyMidi)}", color = TextMain)
             Slider(
                 value = state.projectKeyMidi.toFloat(),
@@ -242,10 +215,82 @@ internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) 
 }
 
 @Composable
+private fun MidiControls(state: PlayRxState, actions: PlayRxActions) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Follow USB MIDI clock", color = TextMain)
+            if (state.midiClockEnabled) {
+                Text(
+                    state.clockTempo?.let { "${bpmText(it)} BPM from MIDI" } ?: "Waiting for clock · using project BPM",
+                    color = TextDim, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Switch(checked = state.midiClockEnabled, onCheckedChange = actions.onMidiClockEnabled)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Follow played chords", color = TextMain)
+            if (state.followLiveChords) Text(
+                "Built-in bass, synth and pad parts", color = TextDim,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Switch(checked = state.followLiveChords, onCheckedChange = actions.onChordFollow)
+    }
+    if (state.followLiveChords) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Chord notes", Modifier.weight(1f))
+            ChoiceButton("Full keyboard", state.chordSplit == 128) { actions.onChordSplit(128) }
+            ChoiceButton("Below C4", state.chordSplit == 60) { actions.onChordSplit(60) }
+        }
+    }
+}
+
+@Composable
+internal fun MidiSetupDialog(state: PlayRxState, actions: PlayRxActions) {
+    AlertDialog(
+        onDismissRequest = actions.onMidiSetupToggle,
+        title = { Text("MIDI setup") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(state.midiStatus)
+                MidiControls(state, actions)
+            }
+        },
+        confirmButton = { TextButton(onClick = actions.onMidiSetupToggle) { Text("Done") } },
+        dismissButton = { TextButton(onClick = actions.onConnectMidi) { Text("Reconnect") } },
+    )
+}
+
+@Composable
+internal fun OpenStarterButton(state: PlayRxState, actions: PlayRxActions) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    ConsoleButton("Open starter") {
+        if (state.hasUnsavedWork) confirm = true else actions.onOpenStarter()
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Open Arranger Starter?") },
+        text = { Text("Opening the starter discards your unsaved edits.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirm = false
+                actions.onOpenStarter()
+            }) { Text("Discard and open") }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
 internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
     // Projects + Live Set (2026-11-08): the home-screen set of
     // projects, newest first, plus the Master Audio recordings.
-    var confirmStarter by remember { mutableStateOf(false) }
+    var loadTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingProject by remember { mutableStateOf<String?>(null) }
     pendingProject?.let { name ->
         AlertDialog(
@@ -261,14 +306,20 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
             dismissButton = { TextButton(onClick = { pendingProject = null }) { Text("Cancel") } },
         )
     }
-    if (confirmStarter) AlertDialog(
-        onDismissRequest = { confirmStarter = false },
-        title = { Text("Open Arranger Starter?") },
-        text = { Text("Opening the starter replaces the current workspace. Save your edits first to keep them.") },
-        confirmButton = { TextButton(onClick = { confirmStarter = false
-            actions.onOpenStarter() }) { Text("Open starter") } },
-        dismissButton = { TextButton(onClick = { confirmStarter = false }) { Text("Cancel") } },
-    )
+    loadTarget?.let { name ->
+        AlertDialog(
+            onDismissRequest = { loadTarget = null },
+            title = { Text("Load $name?") },
+            text = { Text("Loading this project discards your unsaved edits.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    loadTarget = null
+                    actions.onProjectLoad(name)
+                }) { Text("Discard and load") }
+            },
+            dismissButton = { TextButton(onClick = { loadTarget = null }) { Text("Cancel") } },
+        )
+    }
     Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -291,9 +342,7 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                     Text("Verse and chorus with chord-following bass and synth", color = TextDim,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                ConsoleButton("Open starter") {
-                    if (state.hasUnsavedWork) confirmStarter = true else actions.onOpenStarter()
-                }
+                OpenStarterButton(state, actions)
             }
             Text(
                 "Save the whole project: tempo, key, sequences, song timeline, sample assignments. " +
@@ -333,7 +382,9 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(name, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1)
                         Button(
-                            onClick = { actions.onProjectLoad(name) },
+                            onClick = {
+                                if (state.hasUnsavedWork) loadTarget = name else actions.onProjectLoad(name)
+                            },
                             contentPadding = PaddingValues(4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
                         ) { Text("Load") }
@@ -1323,14 +1374,17 @@ internal fun SongView(state: PlayRxState, actions: PlayRxActions) {
                             }
                             bar += clip.lengthBars
                         } else {
-                            val isPlayhead = bar == state.songBar && state.isPlaying
+                            val cellBar = bar
+                            val isPlayhead = cellBar == state.songBar && state.isPlaying
                             Button(
-                                onClick = { actions.onSongClipPlace(track, bar) },
+                                onClick = { actions.onSongClipPlace(track, cellBar) },
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(0.dp),
                                 border = if (isPlayhead) BorderStroke(2.dp, AccentAmber) else BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
                                 colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextDim),
-                                modifier = Modifier.width(cellWidth).height(36.dp),
+                                modifier = Modifier.width(cellWidth).height(36.dp).semantics {
+                                    contentDescription = "${SampleBank.COLUMN_NAMES[track]}, bar $cellBar"
+                                },
                             ) { Text("", fontSize = 9.sp) }
                             bar += 1
                         }

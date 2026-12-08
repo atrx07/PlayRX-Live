@@ -84,6 +84,7 @@ internal fun PlayRxState.padInput(pad: Int): PadInput = when {
 
 @Composable
 internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
+    if (state.showMidiSetup) MidiSetupDialog(state, actions)
     Column(Modifier.fillMaxSize()) {
         ConsoleHeader(state, actions)
         HorizontalDivider(color = DarkTab)
@@ -137,7 +138,7 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
                 state.midiStatus,
                 color = TextDim,
                 fontSize = 11.sp,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).clickable(role = Role.Button, onClickLabel = "MIDI setup", onClick = actions.onMidiSetupToggle),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -524,7 +525,7 @@ private fun WorkspaceContent(state: PlayRxState, actions: PlayRxActions, isLands
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ConsoleButton("Try Pad 1", highlighted = true) { actions.onPadClick(StarterLoopPad) }
-                        Text("Start a built-in loop", Modifier.weight(1f), color = TextDim, fontSize = 12.sp)
+                        OpenStarterButton(state, actions)
                         ConsoleButton("Hide hint", onClick = actions.onDismissStartupCue)
                     }
                 }
