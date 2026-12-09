@@ -79,4 +79,25 @@ class MidiPerformanceTest {
             }
         }
     }
+
+    @Test fun fastSteadyTemposResistRandomJitterAndBatchedDelivery() {
+        for (tempo in listOf(90, 130, 160, 200, 240)) {
+            val clock = MidiBeatClock()
+            val random = java.util.Random(912)
+            val period = (60e9 / (24 * tempo)).toLong()
+            var time = 1_000_000_000L
+            var delivery = time
+            clock.start()
+            repeat(1000) { tick ->
+                time += period
+                if (tick % 17 != 1) delivery = time + random.nextInt(2_800_001) - 1_400_000
+                val pulse = clock.tick(delivery)
+                if (tick > 65) {
+                    assertNotNull(pulse)
+                    assertEquals(tick / 24.0, pulse!!.beat!!, 1e-10)
+                    assertEquals("pulse $tick at $tempo BPM", tempo.toFloat(), pulse.bpm, 0.7f)
+                }
+            }
+        }
+    }
 }

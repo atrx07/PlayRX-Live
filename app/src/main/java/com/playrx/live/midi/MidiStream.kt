@@ -46,8 +46,7 @@ data class MidiClockPulse(val bpm: Float, val timestampNanos: Long, val beat: Do
 internal class MidiBeatClock {
     private var songTicks = 0L
     val beat: Double get() = songTicks / 24.0
-    private val times = LongArray(49)
-    private val recentPeriods = DoubleArray(5)
+    private val times = LongArray(65)
     private var next = 0
     private var count = 0
     private var running = false
@@ -66,13 +65,41 @@ internal class MidiBeatClock {
         positionKnown = true
     }
 
-    private fun medianPeriod(end: Int): Double {
-        for (i in recentPeriods.indices) {
-            val newest = (end + times.size - 1 - i) % times.size
-            recentPeriods[i] = (times[newest] - times[(newest + times.size - 8) % times.size]) / 8.0
+    private data class Fit(val period: Double, val uncertainty: Double, val lastTime: Long)
+
+    private fun timeAt(index: Int): Long = times[(next + times.size - count + index) % times.size]
+
+    // Fit arrival time against pulse number. Duplicate timestamps mark batched
+    // messages: their positions count, but individual arrival times are unknown.
+    private fun fit(start: Int, size: Int): Fit? {
+        fun singleton(i: Int): Boolean = (i == 0 || timeAt(i) != timeAt(i - 1)) &&
+            (i == count - 1 || timeAt(i) != timeAt(i + 1))
+        val range = start until start + size
+        val useSingles = range.count(::singleton) >= maxOf(3, size / 2)
+        val origin = timeAt(start)
+        var n = 0
+        var meanX = 0.0
+        var meanY = 0.0
+        var xx = 0.0
+        var xy = 0.0
+        var yy = 0.0
+        for (i in range) {
+            if (useSingles && !singleton(i)) continue
+            if (!useSingles && i < count - 1 && timeAt(i) == timeAt(i + 1)) continue
+            n++
+            val dx = i - meanX
+            val y = (timeAt(i) - origin).toDouble()
+            val dy = y - meanY
+            meanX += dx / n
+            meanY += dy / n
+            xx += dx * (i - meanX)
+            xy += dx * (y - meanY)
+            yy += dy * (y - meanY)
         }
-        recentPeriods.sort()
-        return recentPeriods[2]
+        if (n < 2) return null
+        val period = xy / xx
+        val variance = maxOf(0.0, yy - period * xy) / maxOf(1, n - 2)
+        return Fit(period, kotlin.math.sqrt(variance / xx), origin + (meanY + (count - 1 - meanX) * period).toLong())
     }
 
     fun tick(timestamp: Long): MidiClockPulse? {
@@ -87,31 +114,21 @@ internal class MidiBeatClock {
         count = minOf(count + 1, times.size)
         if (count < 3) return null
 
-        // Overlapping eight-clock spans reject isolated USB packet jitter.
-        // Discard the old tempo history once a majority confirms a step change.
-        if (count >= 22) {
-            val first = (next + times.size - count) % times.size
-            val previous = medianPeriod((first + 13) % times.size)
-            val median = medianPeriod(next)
-            if (previous > 0 && kotlin.math.abs(median - previous) > previous * 0.018 &&
-                recentPeriods[3] - recentPeriods[1] < previous * 0.018) count = 13
+        // Compare disjoint windows. A genuine change must exceed the timing
+        // noise measured on this connection as well as a minimum relative step.
+        val recent = 13
+        if (count >= recent + 17) {
+            val previous = fit(0, count - recent)
+            val latest = fit(count - recent, recent)
+            if (previous != null && latest != null) {
+                val uncertainty = kotlin.math.hypot(previous.uncertainty, latest.uncertainty)
+                if (kotlin.math.abs(latest.period - previous.period) > maxOf(previous.period * 0.012, 4.5 * uncertainty)) {
+                    count = 5 // Retain pulses after the transition, discard the mixed window.
+                }
+            }
         }
-
-        // Fit timestamp against pulse number. USB packets can contain several
-        // clocks with one timestamp; each clock still advances song position.
-        val oldest = (next + times.size - count) % times.size
-        val origin = times[oldest]
-        val center = (count - 1) / 2.0
-        var covariance = 0.0
-        var sum = 0.0
-        for (i in 0 until count) {
-            val time = (times[(oldest + i) % times.size] - origin).toDouble()
-            covariance += (i - center) * time
-            sum += time
-        }
-        val period = if (count in 13..31) medianPeriod(next) else covariance * 12 / (count * (count * count - 1))
-        if (period !in 7_000_000.0..110_000_000.0) return null
-        val fittedTime = origin + (sum / count + center * period).toLong()
-        return MidiClockPulse((60e9 / (period * 24)).toFloat(), minOf(timestamp, fittedTime), position)
+        val estimate = fit(0, count) ?: return null
+        if (estimate.period !in 7_000_000.0..110_000_000.0) return null
+        return MidiClockPulse((60e9 / (estimate.period * 24)).toFloat(), minOf(timestamp, estimate.lastTime), position)
     }
 }
