@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun SceneLaunchBar(state: PlayRxState, actions: PlayRxActions) {
+internal fun SceneLaunchBar(state: PlayRxState, actions: PlayRxActions, showManager: Boolean = true) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -31,9 +31,10 @@ internal fun SceneLaunchBar(state: PlayRxState, actions: PlayRxActions) {
             ConsoleButton(
                 if (queued) "${scene.name} · Queued" else scene.name,
                 highlighted = scene.id == state.activeSceneId || queued,
+                highlightColor = if (queued) AccentAmber else PlayingTeal,
             ) { if (queued) actions.onCancelScene() else actions.onLaunchScene(scene.id) }
         }
-        if (state.liveScenes.isNotEmpty()) ConsoleButton("Scenes", onClick = actions.onScenesToggle)
+        if (showManager && state.liveScenes.isNotEmpty()) ConsoleButton("Scenes", onClick = actions.onScenesToggle)
     }
 }
 
@@ -47,7 +48,7 @@ internal fun ScenePanel(state: PlayRxState, actions: PlayRxActions) {
             Text("Scenes", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             ConsoleButton("Done", onClick = actions.onScenesToggle)
         }
-        SceneLaunchBar(state, actions)
+        SceneLaunchBar(state, actions, showManager = false)
         Text("Capture the selected sequence and playing loops. Scenes launch on the next bar during playback.",
             color = TextDim, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

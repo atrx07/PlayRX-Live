@@ -505,3 +505,36 @@ class CompactConsoleScreenshotTest {
         paparazzi.snapshot { PlayRxScreen(drumState().copy(drumBank = 2), isLandscape = false) }
     }
 }
+
+// Cover full workspaces that can otherwise be obscured by a tool pane or dialog.
+@org.junit.runner.RunWith(org.junit.runners.Parameterized::class)
+class LiveWorkspaceScreenshotTest(private val landscape: Boolean) {
+    companion object {
+        @JvmStatic
+        @org.junit.runners.Parameterized.Parameters(name = "landscape={0}")
+        fun orientations() = listOf(false, true)
+    }
+
+    @get:Rule val paparazzi = Paparazzi(
+        deviceConfig = DeviceConfig.PIXEL_6.copy(
+            orientation = if (landscape) ScreenOrientation.LANDSCAPE else ScreenOrientation.PORTRAIT,
+        ),
+        theme = "android:Theme.Material.Light.NoActionBar",
+    )
+
+    private fun capture(state: PlayRxState) = paparazzi.snapshot { PlayRxScreen(state, isLandscape = landscape) }
+
+    private val liveSet = playingState().copy(
+        liveScenes = com.playrx.live.audio.ArrangerStarter.project().liveScenes,
+        activeProjectName = "Arranger Starter",
+        activeSceneId = "verse",
+        queuedSceneId = "chorus",
+    )
+
+    @Test fun launchScenes() = capture(liveSet)
+    @Test fun manageScenes() = capture(liveSet.copy(showScenes = true))
+    @Test fun midiSetup() = capture(liveSet.copy(showMidiSetup = true, followLiveChords = true))
+    @Test fun arrangeSong() = capture(songState().copy(selectedPanel = null))
+    @Test fun editSequence() = capture(seqState().copy(selectedStep = -1))
+    @Test fun savedTake() = capture(liveSet.copy(savedTake = "take.wav"))
+}

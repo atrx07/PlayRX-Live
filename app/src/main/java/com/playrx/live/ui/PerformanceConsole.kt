@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -114,7 +115,7 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
 
         HorizontalDivider(color = DarkTab)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().background(DarkPanel).padding(horizontal = 10.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -144,9 +145,10 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
             )
             Text(
                 state.chordText,
-                color = TextMain,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(0.75f, fill = false),
+                color = if (state.chordText == "No chord") TextDim else PlayingTeal,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.background(DarkBg, ControlShape).padding(horizontal = 8.dp, vertical = 3.dp).widthIn(max = 124.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -174,7 +176,8 @@ private fun ConsoleHeader(state: PlayRxState, actions: PlayRxActions) {
     BoxWithConstraints(
         Modifier.fillMaxWidth().background(DarkPanel).padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
-        val showTitle = maxWidth >= 800.dp
+        val transportWidth = (maxWidth * 0.48f).coerceIn(336.dp, 440.dp)
+        val showTitle = maxWidth >= 960.dp
         if (maxWidth >= 600.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -184,8 +187,8 @@ private fun ConsoleHeader(state: PlayRxState, actions: PlayRxActions) {
                 if (showTitle) {
                     Text("PlayRX", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
+                TransportControls(state, actions, Modifier.width(transportWidth))
                 WorkspaceTabs(state, actions, Modifier.weight(1f))
-                TransportControls(state, actions, Modifier.width(352.dp))
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -198,9 +201,20 @@ private fun ConsoleHeader(state: PlayRxState, actions: PlayRxActions) {
 
 @Composable
 private fun WorkspaceTabs(state: PlayRxState, actions: PlayRxActions, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(modifier.background(DarkBg, ControlShape).padding(horizontal = 2.dp)) {
         for (tab in Workspaces) {
-            ChoiceButton(tab, state.selectedTab == tab, Modifier.weight(1f)) { actions.onTabSelect(tab) }
+            val active = state.selectedTab == tab
+            Box(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clickable(role = Role.Tab) { actions.onTabSelect(tab) }
+                    .semantics { selected = active },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(tab, color = if (active) TextMain else TextDim, fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                if (active) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.55f)
+                    .height(3.dp).background(PlayingTeal, CircleShape))
+            }
         }
     }
 }
@@ -329,6 +343,7 @@ private fun RecordControl(state: PlayRxState, actions: PlayRxActions) {
             Modifier.width(88.dp),
             highlighted = state.masterRecording || state.recordMode == "DRUMS" || state.recordMode == "SONG",
             enabled = !state.masterExportInProgress,
+            highlightColor = Color(0xFFFF9A98),
         ) { expanded = true }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             for ((mode, label) in listOf(
@@ -377,6 +392,7 @@ internal fun ConsoleButton(
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
     enabled: Boolean = true,
+    highlightColor: Color = PlayingTeal,
     onClick: () -> Unit,
 ) {
     Button(
@@ -385,7 +401,7 @@ internal fun ConsoleButton(
         shape = ControlShape,
         contentPadding = PaddingValues(horizontal = 4.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (highlighted) PlayingTeal else DarkTab,
+            containerColor = if (highlighted) highlightColor else DarkTab,
             contentColor = if (highlighted) DarkBg else TextMain,
         ),
         modifier = modifier.heightIn(min = 48.dp),
@@ -421,6 +437,7 @@ internal fun ChoiceButton(
 private fun ConsoleWorkspace(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
     BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp)) {
         val panel = state.selectedPanel
+        val toolWidth = (maxWidth * 0.35f).coerceIn(282.dp, 416.dp)
         val splitTools = maxWidth >= 740.dp && state.selectedTab == "LOOP" &&
             (panel == "EDIT" || panel == "SAMPLES")
         if (isLandscape && maxWidth >= 560.dp) {
@@ -429,7 +446,7 @@ private fun ConsoleWorkspace(state: PlayRxState, actions: PlayRxActions, isLands
                     WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
                 } else if (splitTools) {
                     WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
-                    ToolPane(state, actions, panel, Modifier.width(282.dp))
+                    ToolPane(state, actions, panel, Modifier.width(toolWidth))
                 } else {
                     ToolPane(state, actions, panel, Modifier.weight(1f))
                 }
@@ -630,7 +647,7 @@ private fun PerformancePad(
         input == PadInput.HOLD -> "Hold"
         else -> null
     }
-    val panelColor = color.copy(alpha = if (playing) 0.29f else 0.10f).compositeOver(DarkPanel)
+    val panelColor = color.copy(alpha = if (playing) 0.42f else 0.14f).compositeOver(DarkPanel)
     val border = when {
         chosen -> TextMain
         armed -> AccentAmber
@@ -703,7 +720,8 @@ private fun PerformancePad(
             Text(
                 detail,
                 color = if (armed) AccentAmber else if (playing) PlayingTeal else TextDim,
-                fontSize = 10.sp,
+                fontSize = if (status != null) 11.sp else 10.sp,
+                fontWeight = if (status != null) FontWeight.SemiBold else FontWeight.Normal,
                 lineHeight = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

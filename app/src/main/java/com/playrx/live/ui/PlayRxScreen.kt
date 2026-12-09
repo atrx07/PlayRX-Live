@@ -45,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -54,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -344,11 +344,6 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                 }
                 OpenStarterButton(state, actions)
             }
-            Text(
-                "Save the whole project: tempo, key, sequences, song timeline, sample assignments. " +
-                    "Sample files stay in the library and are looked up by name on load.",
-                style = MaterialTheme.typography.bodySmall, color = TextDim,
-            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextField(
                     value = state.newProjectName,
@@ -434,44 +429,65 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
 
 @Composable
 private fun ColumnMixer(state: PlayRxState, actions: PlayRxActions) {
-    Text("Mixer — one strip per instrument column", style = MaterialTheme.typography.bodySmall, color = TextDim)
-    for (col in 0 until SampleBank.COLUMNS) {
-        val colColor = columnColor(col)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(SampleBank.COLUMN_NAMES[col], modifier = Modifier.width(52.dp), color = TextMain)
-            Slider(
-                value = state.columnVolumes[col],
-                onValueChange = { actions.onColumnVolume(col, it) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = colColor,
-                    activeTrackColor = colColor,
-                    inactiveTrackColor = colColor.copy(alpha = 0.25f),
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            val muted = state.columnMuted[col]
-            Button(
-                onClick = { actions.onColumnMuteToggle(col) },
-                contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (muted) Color.White else DarkTab,
-                    contentColor = if (muted) Color.Black else TextDim,
-                ),
-            ) {
-                Text(if (muted) "M" else "m")
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val perRow = if (maxWidth >= 640.dp) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (first in 0 until SampleBank.COLUMNS step perRow) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (col in first until first + perRow) {
+                        VolumeStrip(state, actions, col, Modifier.weight(1f))
+                    }
+                }
             }
-            val solo = state.columnSolo[col]
-            Button(
-                onClick = { actions.onColumnSoloToggle(col) },
-                contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (solo) AccentAmber else DarkTab,
-                    contentColor = if (solo) Color.Black else TextDim,
-                ),
-            ) {
-                Text(if (solo) "S" else "s")
-            }
+        }
+    }
+}
+
+@Composable
+private fun VolumeStrip(state: PlayRxState, actions: PlayRxActions, col: Int, modifier: Modifier) {
+    val colColor = columnColor(col)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(SampleBank.COLUMN_NAMES[col], modifier = Modifier.width(52.dp), color = TextMain)
+        Slider(
+            value = state.columnVolumes[col],
+            onValueChange = { actions.onColumnVolume(col, it) },
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = colColor,
+                activeTrackColor = colColor,
+                inactiveTrackColor = colColor.copy(alpha = 0.25f),
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        val muted = state.columnMuted[col]
+        Button(
+            onClick = { actions.onColumnMuteToggle(col) },
+            modifier = Modifier.semantics {
+                contentDescription = "Mute ${SampleBank.COLUMN_NAMES[col]}"
+                selected = muted
+            },
+            contentPadding = PaddingValues(4.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (muted) Color.White else DarkTab,
+                contentColor = if (muted) Color.Black else TextDim,
+            ),
+        ) {
+            Text("M")
+        }
+        val solo = state.columnSolo[col]
+        Button(
+            onClick = { actions.onColumnSoloToggle(col) },
+            modifier = Modifier.semantics {
+                contentDescription = "Solo ${SampleBank.COLUMN_NAMES[col]}"
+                selected = solo
+            },
+            contentPadding = PaddingValues(4.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (solo) AccentAmber else DarkTab,
+                contentColor = if (solo) Color.Black else TextDim,
+            ),
+        ) {
+            Text("S")
         }
     }
 }
@@ -480,14 +496,84 @@ private fun ColumnMixer(state: PlayRxState, actions: PlayRxActions) {
 private fun FxPanel(state: PlayRxState, actions: PlayRxActions) {
     // FX panel (2026-11-08): tempo-synced delay, beat repeat, XY
     // pad (X = master filter, Y = delay mix), per-column sends.
-    Text("FX — Delay", style = MaterialTheme.typography.titleMedium, color = TextMain)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 600.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Column(Modifier.weight(0.9f)) { PerformanceFxPad(state, actions) }
+                Column(Modifier.weight(1.1f)) { DelayControls(state, actions) }
+            }
+        } else {
+            Column {
+                PerformanceFxPad(state, actions)
+                DelayControls(state, actions)
+            }
+        }
+    }
+    Text("Beat repeat", style = MaterialTheme.typography.titleMedium, color = TextMain)
+    Text(
+        "Freezes the slice you just played and stutters it until Off.",
+        style = MaterialTheme.typography.bodySmall, color = TextDim,
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (rep in BeatRepeat.values()) {
+            val sel = state.beatRepeat == rep.label
+            Button(
+                onClick = { actions.onBeatRepeat(rep.label) },
+                contentPadding = PaddingValues(4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (sel) AccentAmber else DarkTab,
+                    contentColor = if (sel) Color.Black else TextDim,
+                ),
+            ) { Text(rep.label, fontSize = 10.sp, maxLines = 1, softWrap = false) }
+        }
+    }
+    if (state.beatRepeat != "Off") {
+        Text("Repeat mix: ${(state.beatRepeatMix * 100).toInt()}%", color = TextMain)
+        Slider(
+            value = state.beatRepeatMix,
+            onValueChange = actions.onBeatRepeatMix,
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
+        )
+    }
+    Text("Routing — delay send per column", style = MaterialTheme.typography.titleMedium, color = TextMain)
+    for (col in 0 until SampleBank.COLUMNS) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(SampleBank.COLUMN_NAMES[col], modifier = Modifier.width(52.dp), color = TextMain)
+            Slider(
+                value = state.columnSends[col],
+                onValueChange = { actions.onColumnSend(col, it) },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = columnColor(col),
+                    activeTrackColor = columnColor(col),
+                    inactiveTrackColor = columnColor(col).copy(alpha = 0.25f),
+                ),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PerformanceFxPad(state: PlayRxState, actions: PlayRxActions) {
+    Text("XY · Filter and delay", style = MaterialTheme.typography.titleMedium, color = TextMain)
+    XyPad(state, actions)
+    Text(
+        "Filter: ${formatCutoff(state.masterFilterCutoffHz)} · Delay mix: ${(state.delayMix * 100).toInt()}%",
+        style = MaterialTheme.typography.bodySmall, color = TextDim,
+    )
+}
+
+@Composable
+private fun DelayControls(state: PlayRxState, actions: PlayRxActions) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Delay", color = TextMain, modifier = Modifier.weight(1f))
         Switch(checked = state.delayOn, onCheckedChange = actions.onDelayChange)
     }
     if (state.delayOn) {
         Text("Division", color = TextMain)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (div in DelayDivision.values()) {
                 val sel = state.delayDivisionBeats == div.beats
                 Button(
@@ -514,56 +600,6 @@ private fun FxPanel(state: PlayRxState, actions: PlayRxActions) {
             valueRange = 0f..0.95f,
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
         )
-    }
-    Text("Beat repeat", style = MaterialTheme.typography.titleMedium, color = TextMain)
-    Text(
-        "Freezes the slice you just played and stutters it until Off.",
-        style = MaterialTheme.typography.bodySmall, color = TextDim,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (rep in BeatRepeat.values()) {
-            val sel = state.beatRepeat == rep.label
-            Button(
-                onClick = { actions.onBeatRepeat(rep.label) },
-                contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (sel) AccentAmber else DarkTab,
-                    contentColor = if (sel) Color.Black else TextDim,
-                ),
-            ) { Text(rep.label, fontSize = 10.sp, maxLines = 1, softWrap = false) }
-        }
-    }
-    if (state.beatRepeat != "Off") {
-        Text("Repeat mix: ${(state.beatRepeatMix * 100).toInt()}%", color = TextMain)
-        Slider(
-            value = state.beatRepeatMix,
-            onValueChange = actions.onBeatRepeatMix,
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-        )
-    }
-    Text("XY — X: master filter, Y: delay mix", style = MaterialTheme.typography.titleMedium, color = TextMain)
-    XyPad(state, actions)
-    Text(
-        "Filter: ${formatCutoff(state.masterFilterCutoffHz)} · Delay mix: ${(state.delayMix * 100).toInt()}%",
-        style = MaterialTheme.typography.bodySmall, color = TextDim,
-    )
-    Text("Routing — delay send per column", style = MaterialTheme.typography.titleMedium, color = TextMain)
-    for (col in 0 until SampleBank.COLUMNS) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(SampleBank.COLUMN_NAMES[col], modifier = Modifier.width(52.dp), color = TextMain)
-            Slider(
-                value = state.columnSends[col],
-                onValueChange = { actions.onColumnSend(col, it) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = columnColor(col),
-                    activeTrackColor = columnColor(col),
-                    inactiveTrackColor = columnColor(col).copy(alpha = 0.25f),
-                ),
-                modifier = Modifier.weight(1f),
-            )
-        }
     }
 }
 
@@ -594,7 +630,7 @@ private fun XyPad(state: PlayRxState, actions: PlayRxActions) {
     val x = FxMath.cutoffToXy(state.masterFilterCutoffHz)
     val y = state.delayMix
     Canvas(
-        modifier = Modifier.size(140.dp)
+        modifier = Modifier.fillMaxWidth().height(112.dp)
             .onSizeChanged { padSize = it }
             .pointerInput(Unit) {
                 detectDragGestures(
@@ -652,12 +688,6 @@ private fun WaveformView(state: PlayRxState) {
             drawLine(Color.White, Offset(ex, 0f), Offset(ex, size.height), strokeWidth = 2f)
         }
     }
-    if (peaks.isEmpty()) {
-        Text(
-            "No waveform — built-in synth, nothing imported on this pad.",
-            style = MaterialTheme.typography.bodySmall, color = TextDim,
-        )
-    }
 }
 
 @Composable
@@ -705,7 +735,6 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                         Text(if (state.editPattern) "Audition pads" else "Select pads")
                     }
                 }
-                PadEditPanel(state, actions)
                 // Advanced sample engine (2026-11-01): these controls
                 // only change the sound when a sample is assigned to
                 // the selected pad; with the built-in synth they are
@@ -714,6 +743,11 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                     "Sample: ${state.selectedPadSampleName ?: "Built-in synth (no sample assigned)"}",
                     style = MaterialTheme.typography.bodySmall, color = TextDim,
                 )
+                if (state.samplePeaks.isNotEmpty()) {
+                    Text("Waveform", color = TextMain)
+                    WaveformView(state)
+                }
+                PadEditPanel(state, actions)
                 Text("Play mode", color = TextMain)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (mode in listOf("LOOP", "ONE_SHOT", "GATE")) {
@@ -829,8 +863,6 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                     // of these re-render the pad's sample through the
                     // existing update path, so a change lands live on
                     // a playing loop via the voice swap.
-                    Text("Waveform", color = TextMain)
-                    WaveformView(state)
                     Text("Gain: ${(state.sampleGain * 100).toInt()}%", color = TextMain)
                     Slider(
                         value = state.sampleGain,
@@ -920,10 +952,8 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                     }
                 }
                 if (state.mixerTab == "Eq Filter") {
-                    Text("Mixer — EQ FILTER (one-pole low-pass per column)", style = MaterialTheme.typography.bodySmall, color = TextDim)
                     ColumnFilterPanel(state, actions)
                 } else {
-                    Text("Mixer — VOLUMES", style = MaterialTheme.typography.bodySmall, color = TextDim)
                     ColumnMixer(state, actions)
                 }
             }
@@ -985,6 +1015,36 @@ internal fun ScaleKeyboardView(state: PlayRxState, actions: PlayRxActions, modif
             "Scale keyboard — root ${pitchName(state.projectKeyMidi)} (project key)",
             color = TextMain,
         )
+        val notes = ScaleKeyboard.notes(state.projectKeyMidi, state.scaleName, state.scaleOctave)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val octaveSize = ScaleKeyboard.intervals(state.scaleName).size
+            val capacity = ((maxWidth + 4.dp) / 52.dp).toInt().coerceAtLeast(1)
+            val columns = when {
+                capacity >= notes.size -> notes.size
+                capacity >= octaveSize -> octaveSize
+                else -> capacity
+            }.coerceAtLeast(1)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (row in notes.chunked(columns)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for ((midi, name) in row) {
+                            val root = midi % 12 == state.projectKeyMidi
+                            Button(
+                                onClick = { actions.onScaleNote(midi) },
+                                modifier = Modifier.weight(1f).height(56.dp),
+                                shape = RoundedCornerShape(6.dp),
+                                contentPadding = PaddingValues(2.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (root) PlayingTeal else TextMain,
+                                    contentColor = DarkBg,
+                                ),
+                            ) { Text(name, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                        }
+                        repeat(columns - row.size) { Box(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1015,18 +1075,7 @@ internal fun ScaleKeyboardView(state: PlayRxState, actions: PlayRxActions, modif
                 colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
             ) { Text("Oct +") }
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            for ((midi, name) in ScaleKeyboard.notes(state.projectKeyMidi, state.scaleName, state.scaleOctave)) {
-                Button(
-                    onClick = { actions.onScaleNote(midi) },
-                    contentPadding = PaddingValues(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                ) { Text(name, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
-            }
-        }
+
     }
 }
 
@@ -1071,7 +1120,6 @@ private fun SequencerRow(state: PlayRxState, actions: PlayRxActions) {
 internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
     var page by rememberSaveable(state.selectedSequenceId) { mutableStateOf(0) }
     val bar = page.coerceIn(0, state.sequenceBars - 1)
-    val visibleSteps = bar * 16 until (bar + 1) * 16
     // SEQ for real (2026-11-08): the sequence list + step editor.
     // List on top (tap to select, Delete removes), general controls
     // (Loop / One shot, Gain), pad chips for the sounds in the
@@ -1099,133 +1147,159 @@ internal fun SeqView(state: PlayRxState, actions: PlayRxActions) {
         if (state.isRecording) {
             Text("LOOP and DRUM taps record into this sequence.", style = MaterialTheme.typography.bodySmall, color = TextDim)
         }
-        for ((id, name, count) in state.sequences) {
-            val sel = id == state.selectedSequenceId
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { actions.onSequenceSelect(id) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (sel) AccentAmber else DarkTab,
-                        contentColor = if (sel) Color.Black else TextMain,
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) { Text("$name  •  $count steps", maxLines = 1) }
-                Button(
-                    onClick = { actions.onSequenceDelete(id) },
-                    contentPadding = PaddingValues(4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = Color(0xFFFF6B6B)),
-                ) { Text("Delete") }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = actions.onSequenceLoopToggle,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.selectedSequenceLoop) AccentAmber else DarkTab,
-                    contentColor = if (state.selectedSequenceLoop) Color.Black else TextMain,
-                ),
-            ) { Text(if (state.selectedSequenceLoop) "Loop" else "One shot") }
-            Text(
-                "Gain: ${(state.selectedSequenceGain * 100).toInt()}%",
-                color = TextMain, modifier = Modifier.weight(1f),
-            )
-            Slider(
-                value = state.selectedSequenceGain,
-                onValueChange = actions.onSequenceGain,
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}" + if (state.sequenceBars > 1) " · Bar ${bar + 1}" else "",
-                style = MaterialTheme.typography.bodySmall, color = TextDim,
-                modifier = Modifier.weight(1f),
-            )
-            Box {
-                var choosingStep by remember { mutableStateOf(false) }
-                ConsoleButton("Edit step…") { choosingStep = true }
-                DropdownMenu(expanded = choosingStep, onDismissRequest = { choosingStep = false }) {
-                    for (step in visibleSteps) {
-                        val on = state.steps[state.selectedPad][step]
-                        DropdownMenuItem(
-                            text = { Text("Step ${step + 1} · ${if (on) "On" else "Off"}") },
-                            onClick = {
-                                choosingStep = false
-                                actions.onStepSelect(step)
-                            },
-                        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= 640.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.width(244.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SequenceListControls(state, actions)
                     }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SequenceSteps(state, actions, bar) { page = it }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SequenceListControls(state, actions)
+                    SequenceSteps(state, actions, bar) { page = it }
                 }
             }
         }
-        val padsWithSteps = (listOf(state.selectedPad) +
-            state.steps.indices.filter { pad -> state.steps[pad].any { it } })
-            .distinct().sorted()
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            for (pad in padsWithSteps) {
-                val sel = pad == state.selectedPad
-                Button(
-                    onClick = { actions.onPadSelect(pad) },
-                    contentPadding = PaddingValues(4.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (sel) Color.White else DarkTab,
-                        contentColor = if (sel) Color.Black else TextDim,
-                    ),
-                ) { Text(SampleBank.PAD_NAMES[pad], fontSize = 10.sp, maxLines = 1, softWrap = false) }
+    }
+    if (state.selectedStep in 0 until state.sequenceBars * 16) StepEditor(state, actions)
+}
+
+@Composable
+private fun SequenceListControls(state: PlayRxState, actions: PlayRxActions) {
+    for ((id, name, count) in state.sequences) {
+        val sel = id == state.selectedSequenceId
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { actions.onSequenceSelect(id) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (sel) AccentAmber else DarkTab,
+                    contentColor = if (sel) Color.Black else TextMain,
+                ),
+                modifier = Modifier.weight(1f),
+            ) { Text("$name  •  $count steps", maxLines = 1) }
+            Button(
+                onClick = { actions.onSequenceDelete(id) },
+                contentPadding = PaddingValues(4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = Color(0xFFFF6B6B)),
+            ) { Text("Delete") }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = actions.onSequenceLoopToggle,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (state.selectedSequenceLoop) AccentAmber else DarkTab,
+                contentColor = if (state.selectedSequenceLoop) Color.Black else TextMain,
+            ),
+        ) { Text(if (state.selectedSequenceLoop) "Loop" else "One shot") }
+        Text(
+            "Gain: ${(state.selectedSequenceGain * 100).toInt()}%",
+            color = TextMain, fontSize = 12.sp,
+        )
+        Slider(
+            value = state.selectedSequenceGain,
+            onValueChange = actions.onSequenceGain,
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SequenceSteps(state: PlayRxState, actions: PlayRxActions, bar: Int, selectPage: (Int) -> Unit) {
+    val visibleSteps = bar * 16 until (bar + 1) * 16
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}" + if (state.sequenceBars > 1) " · Bar ${bar + 1}" else "",
+            style = MaterialTheme.typography.bodySmall, color = TextDim,
+            modifier = Modifier.weight(1f),
+        )
+        Box {
+            var choosingStep by remember { mutableStateOf(false) }
+            ConsoleButton("Edit step…") { choosingStep = true }
+            DropdownMenu(expanded = choosingStep, onDismissRequest = { choosingStep = false }) {
+                for (step in visibleSteps) {
+                    val on = state.steps[state.selectedPad][step]
+                    DropdownMenuItem(
+                        text = { Text("Step ${step + 1} · ${if (on) "On" else "Off"}") },
+                        onClick = {
+                            choosingStep = false
+                            actions.onStepSelect(step)
+                        },
+                    )
+                }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val columns = if (maxWidth >= 760.dp) 16 else 8
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                visibleSteps.chunked(columns).forEach { steps ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (step in steps) {
-                            val on = state.steps[state.selectedPad][step]
-                            val current = state.currentStep == step && state.isPlaying
-                            Button(
-                                onClick = { actions.onStepToggle(state.selectedPad, step) },
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(0.dp),
-                                border = BorderStroke(
-                                    1.dp, if (current) AccentAmber else Color.White.copy(alpha = 0.15f),
-                                ),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (on) PlayingTeal else DarkTab,
-                                    contentColor = if (on) Color.Black else TextDim,
-                                ),
-                                modifier = Modifier.weight(1f).semantics { stateDescription = if (on) "On" else "Off" },
-                            ) {
-                                Text((step + 1).toString(), fontSize = 12.sp, maxLines = 1)
-                            }
+    }
+    val padsWithSteps = (listOf(state.selectedPad) +
+        state.steps.indices.filter { pad -> state.steps[pad].any { it } })
+        .distinct().sorted()
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+    ) {
+        for (pad in padsWithSteps) {
+            val sel = pad == state.selectedPad
+            Button(
+                onClick = { actions.onPadSelect(pad) },
+                contentPadding = PaddingValues(4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (sel) Color.White else DarkTab,
+                    contentColor = if (sel) Color.Black else TextDim,
+                ),
+            ) { Text(SampleBank.PAD_NAMES[pad], fontSize = 10.sp, maxLines = 1, softWrap = false) }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 760.dp) 16 else 8
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            visibleSteps.chunked(columns).forEach { steps ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (step in steps) {
+                        val on = state.steps[state.selectedPad][step]
+                        val current = state.currentStep == step && state.isPlaying
+                        Button(
+                            onClick = { actions.onStepToggle(state.selectedPad, step) },
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            border = BorderStroke(
+                                1.dp, if (current) AccentAmber else Color.White.copy(alpha = 0.15f),
+                            ),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (on) PlayingTeal else DarkTab,
+                                contentColor = if (on) Color.Black else TextDim,
+                            ),
+                            modifier = Modifier.weight(1f).semantics { stateDescription = if (on) "On" else "Off" },
+                        ) {
+                            Text((step + 1).toString(), fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
             }
         }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ConsoleButton("− Bar", enabled = state.sequenceBars > 1) {
-                actions.onSequenceResize(state.sequenceBars - 1)
-            }
-            for (index in 0 until state.sequenceBars) {
-                ChoiceButton("Bar ${index + 1}", index == bar) { page = index }
-            }
-            ConsoleButton("+ Bar", enabled = state.sequenceBars < 8) {
-                actions.onSequenceResize(state.sequenceBars + 1)
-                page = state.sequenceBars
-            }
-            ConsoleButton("Copy pattern", onClick = actions.onSequenceCopy)
-        }
     }
-    if (state.selectedStep in 0 until state.sequenceBars * 16) StepEditor(state, actions)
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ConsoleButton("− Bar", enabled = state.sequenceBars > 1) {
+            actions.onSequenceResize(state.sequenceBars - 1)
+        }
+        for (index in 0 until state.sequenceBars) {
+            ChoiceButton("Bar ${index + 1}", index == bar) { selectPage(index) }
+        }
+        ConsoleButton("+ Bar", enabled = state.sequenceBars < 8) {
+            actions.onSequenceResize(state.sequenceBars + 1)
+            selectPage(state.sequenceBars)
+        }
+        ConsoleButton("Copy pattern", onClick = actions.onSequenceCopy)
+    }
 }
 
 @Composable

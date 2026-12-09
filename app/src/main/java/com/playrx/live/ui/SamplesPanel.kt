@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -117,7 +118,7 @@ private fun SampleLibraryRow(sample: SampleInfo, state: PlayRxState, actions: Pl
             ConsoleButton(if (state.audioPreviewId == sample.id) "Stop preview" else "Preview") {
                 actions.onSamplePreview(sample.id)
             }
-            ConsoleButton("Assign…") { actions.onOpenSampleSetup(sample.id) }
+            ConsoleButton("Assign…", highlighted = true) { actions.onOpenSampleSetup(sample.id) }
             TextButton(onClick = { actions.onDeleteSample(sample.id) }) {
                 Text("Delete", color = MaterialTheme.colorScheme.error)
             }
@@ -184,7 +185,11 @@ internal fun SampleSetupScreen(state: PlayRxState, actions: PlayRxActions, setup
         }
         HorizontalDivider(color = DarkTab)
         state.sampleImportError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(onClick = { actions.onAssignSampleSetup(sourceBpm, key) }, enabled = tempoValid && !busy) {
+        Button(
+            onClick = { actions.onAssignSampleSetup(sourceBpm, key) },
+            enabled = tempoValid && !busy,
+            modifier = Modifier.align(Alignment.End).widthIn(max = 360.dp).fillMaxWidth(),
+        ) {
             Text(if (busy) "Assigning…" else "Assign to ${SampleBank.PAD_NAMES[setup.pad]}")
         }
     }
