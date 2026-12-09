@@ -122,10 +122,12 @@ class MainActivity : ComponentActivity() {
     private var songVisibleBars by mutableStateOf(8)
     private var songVersion by mutableStateOf(0)
     private var showProjects by mutableStateOf(false)
-    private var newProjectName by mutableStateOf("")
     private var activeProjectName by mutableStateOf<String?>(null)
     private var savedProjectRevision by mutableStateOf<ProjectRevision?>(null)
-    private var projects by mutableStateOf(listOf<Pair<String, Long>>())
+    private val libraryWorker = Executors.newSingleThreadExecutor()
+    private var libraryRevision = 0
+    private var projectListReady by mutableStateOf(false)
+    private var projects by mutableStateOf(listOf<com.playrx.live.audio.ProjectMeta>())
     private var recordings by mutableStateOf(listOf<String>())
     private var savedTake by mutableStateOf<String?>(null)
     private var exportingSong by mutableStateOf(false)
@@ -307,11 +309,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshProjectLists() {
-        projects = ProjectStore.list(this).map { it.name to it.lastModified }
-        recordings = ProjectStore.recordingsDir(this).listFiles()
-            ?.filter { it.isFile && (it.name.endsWith(".wav") || it.name.endsWith(".zip")) }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { it.name } ?: emptyList()
+        val revision = ++libraryRevision
+        libraryWorker.execute {
+            val saved = ProjectStore.list(this)
+            val takes = ProjectStore.recordingsDir(this).listFiles()
+                ?.filter { it.isFile && (it.name.endsWith(".wav") || it.name.endsWith(".zip")) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.map { it.name }.orEmpty()
+            mainHandler.post {
+                if (!isDestroyed && revision == libraryRevision) {
+                    projectListReady = true
+                    projects = saved
+                    recordings = takes
+                }
+            }
+        }
     }
 
     private fun buildProjectData(name: String): ProjectData {
@@ -396,7 +408,6 @@ class MainActivity : ComponentActivity() {
         patternVersion++
         activeProjectName = name
         savedProjectRevision = projectRevision()
-        newProjectName = ""
         projectMessage = "Loaded $name"
         showProjects = false
     }
@@ -439,11 +450,12 @@ class MainActivity : ComponentActivity() {
         engine.cancelQueuedProject()
     }
 
-    private fun openStarter() {
-        val starter = ArrangerStarter.project()
+    private fun openStarter() = openTemplate(ArrangerStarter.project())
+
+    private fun openTemplate(starter: ProjectData) {
         val name = ProjectStore.save(this, starter.name) { starter.copy(name = it) }
         if (name == null) {
-            projectMessage = "Could not save the starter project"
+            projectMessage = "Could not create project"
             return
         }
         selectedTab = "LOOP"
@@ -775,9 +787,9 @@ class MainActivity : ComponentActivity() {
             chordSplit = chordSplit,
             hasUnsavedWork = projectRevision() != (savedProjectRevision ?: initialProjectRevision),
             projects = projects,
+            projectListReady = projectListReady,
             activeProjectName = activeProjectName,
             projectHasChanges = savedProjectRevision != projectRevision(),
-            newProjectName = newProjectName,
             recordMode = recordMode,
             masterRecording = engine.masterRecording,
             masterCaptureFull = masterCaptureFull,
@@ -874,7 +886,7 @@ class MainActivity : ComponentActivity() {
         sampleVersion++
     }
 
-    private fun saveProject() {
+    private fun saveProject(newProjectName: String) {
         val current = activeProjectName
         val name = if (current != null && newProjectName.isBlank()) {
             current.takeIf { ProjectStore.saveCurrent(this, it, ::buildProjectData) }
@@ -885,7 +897,6 @@ class MainActivity : ComponentActivity() {
         if (name != null) {
             activeProjectName = name
             savedProjectRevision = projectRevision()
-            newProjectName = ""
             refreshProjectLists()
         }
     }
@@ -893,6 +904,14 @@ class MainActivity : ComponentActivity() {
     private fun actions(): PlayRxActions = PlayRxActions(
         onDismissStartupCue = ::dismissStartupCue,
         onOpenStarter = ::openStarter,
+        onNewBlankProject = { name ->
+            openTemplate(ProjectData(
+                name = name, bpm = 120f, projectKeyMidi = 0, masterVolume = 0.8f,
+                defaultQuantizeBeats = 4f, defaultSnapToTempo = true, sequencesJson = "[]",
+                songJson = "{\"lengthBars\":16,\"clips\":[]}", assignmentsJson = "[]",
+                followLiveChords = true, mixer = com.playrx.live.audio.ProjectMix(),
+            ))
+        },
         onOpenDemo = ::openDemo,
         onCancelDemo = ::clearProjectQueue,
         onQueueProject = ::queueProject,
@@ -1313,7 +1332,6 @@ class MainActivity : ComponentActivity() {
             showProjects = !showProjects
             if (showProjects) refreshProjectLists()
         },
-        onNewProjectName = { newProjectName = it },
         onProjectSave = ::saveProject,
         onProjectLoad = ::loadProject,
         onProjectDelete = { name ->
@@ -1569,6 +1587,7 @@ class MainActivity : ComponentActivity() {
         stopAudioPreview()
         midiEngine.close()
         mainHandler.removeCallbacks(clockExpired)
+        libraryWorker.shutdownNow()
         tempoWorker.shutdownNow()
         engine.stop()
         super.onDestroy()

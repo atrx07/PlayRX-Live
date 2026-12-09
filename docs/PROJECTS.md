@@ -18,10 +18,9 @@ Audio).
   SampleStore's manifest and are looked up by id on load. A pad
   whose sample was deleted since the save loads back to the
   built-in synth, never as an error.
-- Load stops the transport first: a loaded project starts from
-  bar 1. Save / load / delete are in the Live Set overlay
-  (top-bar "Live Set" button); the project name is typed in the
-  overlay, blank saves as "Project N".
+- Open **Menu → Projects** to see saves in modification order. Tap a row to load it from bar 1. During playback, turn on **Live set** to cue the tapped project for the next bar.
+- **New project** offers a blank workspace, Night Drive, or Arranger Starter. **Save** updates the open project. The current row’s menu includes **Save a copy**. Every row has a delete action with confirmation.
+- Open **Recordings** to preview or share saved takes and exports.
 
 ## Recording — the Rec dropdown
 
@@ -51,8 +50,7 @@ Audio).
   per column, which is a later slice. What exists is the full
   mix: record Master Audio while the song plays and share that
   WAV — it is the whole track, not stems.
-- No auto-save and no crash recovery: a project exists only
-  after Save is tapped.
+- Creating a project saves the initial workspace. Use **Save** to keep later edits.
 - Loading a project replaces the current sequences and song
   outright — there is no merge and no undo. Save first if the
   current work matters.

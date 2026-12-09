@@ -87,6 +87,10 @@ internal fun PlayRxState.padInput(pad: Int): PadInput = when {
 @Composable
 internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
     if (state.showMidiSetup) MidiSetupDialog(state, actions)
+    if (state.showProjects && state.sampleSetup == null) {
+        ProjectsOverlay(state, actions)
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         ConsoleHeader(state, actions)
         HorizontalDivider(color = DarkTab)
@@ -107,7 +111,6 @@ internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLa
             val sample = setup?.let { pending -> state.samples.firstOrNull { it.id == pending.sampleId } }
             when {
                 setup != null && sample != null -> SampleSetupScreen(state, actions, setup, sample)
-                state.showProjects -> ProjectsOverlay(state, actions)
                 state.showProjectSettings -> ProjectSettingsOverlay(state, actions)
                 state.showScenes -> ScenePanel(state, actions)
                 else -> ConsoleWorkspace(state, actions, isLandscape)

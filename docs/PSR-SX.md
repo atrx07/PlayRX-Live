@@ -4,7 +4,7 @@ Connect the keyboard's **USB TO HOST** port to the Android device in USB host mo
 
 ## Harmony
 
-Open **Projects → Arranger Starter** and launch **Verse**. **Follow played chords** is enabled in that project. It voices built-in bass, synth and pad parts on the beat. Try C major, C minor, then G in the same section. The monitor should show all three chords and the synth should change its third when the chord changes quality. The last recognized harmony can continue between chords.
+Open **Projects → New project → Arranger Starter** and launch **Verse**. **Follow played chords** is enabled in that project. It voices built-in bass, synth and pad parts on the beat. Try C major, C minor, then G in the same section. The monitor should show all three chords and the synth should change its third when the chord changes quality. The last recognized harmony can continue between chords.
 
 Use **Below C4** in Project settings when playing a lead with your right hand. A keyboard that sends its style notes over MIDI can contribute extra notes to the detected chord. Choose the keyboard's MIDI settings to send the note parts you want PlayRX to hear.
 

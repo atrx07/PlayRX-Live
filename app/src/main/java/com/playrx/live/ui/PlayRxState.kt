@@ -166,9 +166,9 @@ data class PlayRxState(
     val hasUnsavedWork: Boolean = false,
     val activeProjectName: String? = null,
     val projectHasChanges: Boolean = true,
-    /** (name, lastModified) newest first — the Live Set. */
-    val projects: List<Pair<String, Long>> = emptyList(),
-    val newProjectName: String = "",
+    val projectListReady: Boolean = true,
+    /** Saved projects, newest modification first. */
+    val projects: List<com.playrx.live.audio.ProjectMeta> = emptyList(),
     /** OFF / SONG / DRUMS / MASTER. */
     val recordMode: String = "OFF",
     val masterRecording: Boolean = false,
@@ -294,8 +294,8 @@ data class PlayRxActions(
     val onChordFollow: (Boolean) -> Unit = {},
     val onMidiClockEnabled: (Boolean) -> Unit = {},
     val onChordSplit: (Int) -> Unit = {},
-    val onNewProjectName: (String) -> Unit = {},
-    val onProjectSave: () -> Unit = {},
+    val onProjectSave: (String) -> Unit = {},
+    val onNewBlankProject: (String) -> Unit = {},
     val onProjectLoad: (String) -> Unit = {},
     val onProjectDelete: (String) -> Unit = {},
     val onRecordMode: (String) -> Unit = {},

@@ -195,7 +195,7 @@ object ProjectFile {
     }
 }
 
-data class ProjectMeta(val name: String, val lastModified: Long)
+data class ProjectMeta(val name: String, val lastModified: Long, val bpm: Float? = null, val key: Int? = null)
 
 object ProjectStore {
     private const val DIR = "projects"
@@ -216,7 +216,24 @@ object ProjectStore {
         val d = dir(context)
         return (d.listFiles() ?: emptyArray())
             .filter { it.isFile && it.name.endsWith(".json") }
-            .map { ProjectMeta(it.name.removeSuffix(".json"), it.lastModified()) }
+            .map { file ->
+                var bpm: Float? = null
+                var key: Int? = null
+                runCatching {
+                    android.util.JsonReader(file.bufferedReader()).use { reader ->
+                        reader.beginObject()
+                        while (reader.hasNext() && (bpm == null || key == null)) {
+                            when (reader.nextName()) {
+                                "bpm" -> bpm = reader.nextDouble().toFloat().takeIf { it.isFinite() && it > 0 }
+                                "key" -> key = reader.nextInt().takeIf { it in 0..11 }
+                                "sequences", "song", "assignments" -> break
+                                else -> reader.skipValue()
+                            }
+                        }
+                    }
+                }
+                ProjectMeta(file.nameWithoutExtension, file.lastModified(), bpm, key)
+            }
             .sortedByDescending { it.lastModified }
     }
 

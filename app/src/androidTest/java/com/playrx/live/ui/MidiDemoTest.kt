@@ -1,6 +1,9 @@
 package com.playrx.live.ui
 
 import android.media.midi.MidiReceiver
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,7 +28,8 @@ class MidiDemoTest {
     @Test fun openBundledDemoPlaysGrooveAndSavesEditableScenes() {
         ui.onNodeWithText("Menu").performClick()
         ui.onNodeWithText("Projects").performClick()
-        ui.onNodeWithText("Play demo").performClick()
+        ui.onNodeWithText("New project").performClick()
+        ui.onNode(hasText("Night Drive") and hasAnyAncestor(isDialog())).performClick()
         ui.waitUntil(30000) { engine.activeLoopPads() == setOf(8, 4, 5) }
         assertEquals(setOf(0, 4, 5, 8, 16), engine.importedPadIds())
         val saved = ProjectStore.list(ui.activity).first { it.name.startsWith("Night Drive") }

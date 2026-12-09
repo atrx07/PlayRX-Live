@@ -179,11 +179,14 @@ private fun projectsState(): PlayRxState {
         chordText = "C major",
         midiStatus = "PSR-SX700 connected via USB",
         showProjects = true,
-        projects = listOf("My Song" to 1762620000000L, "Verse idea" to 1762533600000L),
-        newProjectName = "Chorus",
+        projects = listOf(
+            com.playrx.live.audio.ProjectMeta("Night Drive", 1762620000000L, 100f, 7),
+            com.playrx.live.audio.ProjectMeta("Verse idea", 1762533600000L, 127f, 10),
+        ),
+        activeProjectName = "Night Drive",
         recordMode = "OFF",
         recordings = listOf("master-20261108-203000.wav"),
-        projectMessage = "Saved My Song",
+
     )
 }
 
