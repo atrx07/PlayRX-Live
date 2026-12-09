@@ -280,4 +280,20 @@ class LivePerformanceTest {
             assertTrue("bar=${bar + 1} error=$error frames", error <= 130)
         }
     }
+
+    @Test fun armedLoopStartsOnFirstKeyboardDownbeat() {
+        val engine = PlaybackEngine()
+        engine.setMidiClockEnabled(true)
+        engine.setPlaying(true)
+        repeat(20) { engine.renderBlock(ShortArray(1024)) }
+        val pad = 5
+        engine.triggerPad(pad)
+        assertTrue(pad in engine.armedLoopPads())
+        val scene = LiveScene("armed", "Armed", engine.sequenceStore.list().first().id, listOf(7))
+        assertTrue(engine.launchScene(scene))
+        val t = 2_000_000_000L
+        engine.startMidiTransport(0.0, t)
+        engine.renderBlock(ShortArray(256), t, t)
+        assertEquals(setOf(pad, 7), engine.activeLoopPads())
+    }
 }

@@ -598,7 +598,9 @@ class PlaybackEngine {
         val assignment: PadSample,
         val info: SampleInfo,
         val rendered: Pcm,
-    )
+    ) {
+        val followsChordRoot = assignment.followsChordRoot(info)
+    }
     // Prepare rendered samples on the control thread, then publish the
     // complete map at a block boundary.
     private val sampleEdits = Any()
@@ -768,6 +770,8 @@ class PlaybackEngine {
     fun importedSampleName(pad: Int): String? = importedPads[pad]?.info?.name
     fun importedSampleInfo(pad: Int): SampleInfo? = importedPads[pad]?.info
     fun importedAssignment(pad: Int): PadSample? = importedPads[pad]?.assignment
+    fun padFollowsChordRoot(pad: Int): Boolean = importedPads[pad]?.followsChordRoot == true
+
     fun importedPadIds(): Set<Int> = importedPads.keys.toSet()
 
     fun updateImportedAssignment(pad: Int, assignment: PadSample) {
@@ -804,17 +808,28 @@ class PlaybackEngine {
         }
     }
 
-    fun setTempo(tempo: Float) {
+    fun setPadChordFollow(pad: Int, enabled: Boolean) {
         synchronized(sampleEdits) {
-            if (bpm == tempo) return
+            val generation = projectGeneration
+            val current = importedPads[pad] ?: return
+            publishImportedPads(importedPads + (pad to current.copy(
+                assignment = current.assignment.copy(followChordRoot = enabled),
+            )), generation)
+        }
+    }
+
+    fun setTempo(tempo: Float, current: () -> Boolean = { true }) {
+        synchronized(sampleEdits) {
+            if (bpm == tempo || !current()) return
             val generation = projectGeneration
             val rendered = importedPads.mapValues { (_, pad) ->
+                if (!current()) return
                 if (pad.assignment.snapToTempo || pad.assignment.cutToGrid) {
                     pad.copy(rendered = SampleEngine.renderPadSample(pad.raw, pad.assignment, pad.info, tempo, projectKeyMidi))
                 } else pad
             }
             synchronized(this) {
-                if (generation != projectGeneration) return
+                if (generation != projectGeneration || !current()) return
                 bpm = tempo
                 publishImportedPads(rendered, generation)
             }
@@ -930,22 +945,35 @@ class PlaybackEngine {
         alignTransport(beat)
     }
 
-    private fun alignTransport(beat: Double) {
+    @Synchronized
+    fun startMidiTransport(beat: Double, timestamp: Long, restart: Boolean = true) {
+        val tempo = midiPulse?.takeIf { it.isFresh(timestamp) }?.bpm ?: bpm
+        alignTransport(beat, start = true, restart = restart)
+        midiPulse = MidiClockPulse(tempo, timestamp, beat)
+        setPlaying(true)
+    }
+
+    private fun alignTransport(beat: Double, start: Boolean = false, restart: Boolean = false) {
         totalBeats = beat.coerceAtLeast(0.0)
         sequenceStartBar = 0
         lastStep = -1
-        sceneBoundary = (kotlin.math.floor(totalBeats / 4) + 1) * 4.0
+        sceneBoundary = if (start) kotlin.math.ceil(totalBeats / 4) * 4.0
+            else (kotlin.math.floor(totalBeats / 4) + 1) * 4.0
         projectBoundary = sceneBoundary
         for ((pad, _) in pendingLoops.toMap()) {
             val division = importedPads[pad]?.assignment?.quantizeBeats?.takeIf { it > 0f } ?: 4f
-            pendingLoops[pad] = (kotlin.math.floor(totalBeats / division) + 1) * division
+            pendingLoops[pad] = if (start) kotlin.math.ceil(totalBeats / division) * division
+                else (kotlin.math.floor(totalBeats / division) + 1) * division
         }
         delayedVoices.clear()
-        for (voice in voices) {
-            if (voice.transportLocked) {
-                voice.pos = transportAlignedPos(voice.sample.size, voice.launchBeat)
-            }
+        fun align(voice: Voice) {
+            if (!voice.transportLocked) return
+            if (restart) voice.launchBeat = 0.0
+            voice.pos = transportAlignedPos(voice.sample.size, voice.launchBeat)
+            voice.pitch = null
         }
+        voices.forEach(::align)
+        pending.forEach(::align)
         if (songEnabled) {
             lastSongBar = rawBarNow()
             updateSongClips(lastSongBar)
@@ -1166,7 +1194,7 @@ class PlaybackEngine {
     @Synchronized
     fun activeLoopPads(): Set<Int> = activeLoops.toSet()
 
-    private class Voice(
+    private inner class Voice(
         val sample: Pcm,
         var pos: Int,
         val volume: Float,
@@ -1175,8 +1203,15 @@ class PlaybackEngine {
         /** Cut the voice short after this many frames (-1 = whole sample).
          * Per-step Duration in the sequencer. */
         val maxFrames: Int = -1,
-        val launchBeat: Double = 0.0,
+        var launchBeat: Double = 0.0,
     ) {
+        // Keep the source tuning of held notes even when a clock update
+        // replaces the render used by future hits on this pad.
+        val importedSource = importedPads[sourcePad]?.takeIf { it.rendered === sample }
+        val baseKey = importedSource?.let {
+            if (it.assignment.followProjectKey && it.info.category.followsProjectKey)
+                projectKeyMidi ?: it.info.originalKeyMidi else it.info.originalKeyMidi
+        }
         var pitch: LiveSamplePitch? = null
     }
 
@@ -1671,10 +1706,10 @@ class PlaybackEngine {
         val root = lastChord?.rootPitchClass.takeIf { followLiveChords }
         for (voice in voices) {
             val imported = importedPads[voice.sourcePad]
-            val source = imported?.info?.originalKeyMidi
-            val shift = if (root != null && source != null && imported.rendered === voice.sample &&
-                imported.info.category.followsProjectKey) {
-                val base = if (imported.assignment.followProjectKey) projectKeyMidi ?: source else source
+            val source = voice.importedSource
+            val base = voice.baseKey
+            val shift = if (root != null && base != null && source != null && imported != null &&
+                source.info.id == imported.info.id && imported.followsChordRoot) {
                 (root - base + 6).mod(12) - 6
             } else 0
             if (shift != 0 && voice.pitch == null) voice.pitch = LiveSamplePitch(voice.sample, voice.transportLocked)

@@ -98,6 +98,11 @@ fun PlayRxScreen(
     ) {
         Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
             PerformanceConsole(state, actions, isLandscape)
+            if (state.loadingDemo) AlertDialog(
+                onDismissRequest = actions.onCancelDemo,
+                title = { Text("Opening Night Drive…") },
+                confirmButton = { TextButton(onClick = actions.onCancelDemo) { Text("Cancel") } },
+            )
         }
     }
 }
@@ -269,19 +274,21 @@ internal fun MidiSetupDialog(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-internal fun OpenStarterButton(state: PlayRxState, actions: PlayRxActions) {
+internal fun OpenStarterButton(state: PlayRxState, actions: PlayRxActions, demo: Boolean = false) {
+    val open = if (demo) actions.onOpenDemo else actions.onOpenStarter
     var confirm by rememberSaveable { mutableStateOf(false) }
-    ConsoleButton("Open starter") {
-        if (state.hasUnsavedWork) confirm = true else actions.onOpenStarter()
+    ConsoleButton(if (demo) "Play demo" else "Open starter", highlighted = demo,
+        enabled = !demo || (!state.sampleAssignInProgress && !state.sampleImportInProgress && !state.isRecording)) {
+        if (state.hasUnsavedWork) confirm = true else open()
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("Open Arranger Starter?") },
+        title = { Text(if (demo) "Play Night Drive?" else "Open Arranger Starter?") },
         text = { Text("Opening the starter discards your unsaved edits.") },
         confirmButton = {
             TextButton(onClick = {
                 confirm = false
-                actions.onOpenStarter()
+                open()
             }) { Text("Discard and open") }
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
@@ -339,6 +346,13 @@ internal fun ProjectsOverlay(state: PlayRxState, actions: PlayRxActions) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Night Drive", style = MaterialTheme.typography.titleSmall)
+                    Text("100 BPM · G minor · drums, melody and pad", color = TextDim, style = MaterialTheme.typography.bodySmall)
+                }
+                OpenStarterButton(state, actions, demo = true)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Arranger Starter", style = MaterialTheme.typography.titleSmall)
                     Text("Verse and chorus with chord-following bass and synth", color = TextDim,
@@ -841,6 +855,8 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                         valueRange = 0f..11f, steps = 10,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
                     )
+                    SampleChordControl(state.sampleFollowsChord, state.followLiveChords, state.sampleOriginalKey,
+                        true, actions.onSampleFollowChord)
                     if (!SampleBank.isDrumPad(state.selectedPad)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Follow project key", Modifier.weight(1f))

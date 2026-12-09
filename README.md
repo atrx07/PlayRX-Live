@@ -6,9 +6,9 @@ An open-source, free Android beat-making and live-performance app — inspired b
 
 PlayRX Live is built to work **in parallel with a Yamaha PSR-SX arranger keyboard** (SX600 / SX700 / SX900): the keyboard keeps doing its own backing/styles and lead playing, while the app adds synced loops, pads, and chord-aware accompaniment on the phone/tablet.
 
-## Play the Arranger Starter
+## Play the starter projects
 
-1. Tap **Open starter** on first launch or find it under **Menu → Projects**. Tap **Verse** in LOOP to start. Tap **Chorus** while it plays to cue the change for the next bar. The generated kit works with touch alone.
+1. Tap **Play demo** on first launch or under **Menu → Projects**. **Night Drive** starts on Groove at 100 BPM in G minor. Switch between Intro, Groove and Break, or open SONG for the eight-bar arrangement. The five bundled stereo loops are an original PlayRX composition with synthesized percussion, a plucked lead and a sustained pad, released with the project under its MIT license. For the generated accompaniment, tap **Open starter**. Tap **Verse** in LOOP to start. Tap **Chorus** while it plays to cue the change for the next bar. The generated kit works with touch alone.
 2. To play with a Yamaha keyboard, connect USB TO HOST through your Android device's USB adapter, then choose **Menu → Connect MIDI**. The chord label shows what the app hears. **Follow played chords** (in MIDI setup or under the circular BPM button) voices the built-in parts and shifts imported melodic samples to the played root. Confirm the sample’s source key during assignment. Choose **Below C4** if you play a lead with your right hand.
 3. Switch on **Follow USB MIDI clock** if the keyboard is sending clock. Look for the received BPM in Project settings. When the clock goes quiet, PlayRX uses the project tempo. Chord following works with either clock source.
 4. Choose **Rec → Master audio · WAV**, play a section change, and choose **Stop and save WAV**. The live stereo take offers playback and sharing. In SONG, **Export mix** and **Export stems** bounce the arrangement at its saved tempo.

@@ -111,7 +111,11 @@ data class PadSample(
      * LOOP pads ignore it — they loop until stopped. */
     val repeatCount: Int = 1,
     val fitLoopToBars: Boolean = true,
-)
+    val followChordRoot: Boolean? = null,
+) {
+    fun followsChordRoot(info: SampleInfo): Boolean = followChordRoot ?:
+        (info.category.followsProjectKey || SampleEngine.keyFromFilename(info.name) != null)
+}
 
 object SampleEngine {
     val NOTE_NAMES = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -493,14 +497,16 @@ object SampleEngine {
     private val bpmLabel = Regex("""(?i)(?<![\p{L}\d.])(\d{2,3}(?:\.\d{1,2})?)[ _-]*bpm(?![\p{L}\d])""")
     private val keyLabel = Regex("""(?i)(?<![\p{L}\d])([A-G])([#♯b♭]?)[ _-]*(major|minor|maj|min|m)(?![\p{L}\d])""")
 
+    fun keyFromFilename(name: String): DetectedKey? = keyLabel.find(name.substringBeforeLast('.', name))?.let { match ->
+        val (letter, accidental, mode) = match.destructured
+        val note = parseNoteName(letter + accidental.replace('♯', '#').replace('♭', 'b').lowercase())
+        note?.let { DetectedKey(it.mod(12), if (mode == "M" || mode.startsWith("maj", true)) KeyMode.MAJOR else KeyMode.MINOR) }
+    }
+
     fun analyzeSource(name: String, frames: FloatArray, sampleRate: Int): SourceMetadata {
         val stem = name.substringBeforeLast('.', name)
         val labeledBpm = bpmLabel.find(stem)?.groupValues?.get(1)?.toFloatOrNull()?.takeIf { it in 30f..260f }
-        val labeledKey = keyLabel.find(stem)?.let { match ->
-            val (letter, accidental, mode) = match.destructured
-            val note = parseNoteName(letter + accidental.replace('♯', '#').replace('♭', 'b').lowercase())
-            note?.let { DetectedKey(it.mod(12), if (mode == "M" || mode.startsWith("maj", true)) KeyMode.MAJOR else KeyMode.MINOR) }
-        }
+        val labeledKey = keyFromFilename(name)
         return SourceMetadata(labeledBpm ?: detectBpm(frames, sampleRate), labeledKey ?: detectKey(frames, sampleRate))
     }
 

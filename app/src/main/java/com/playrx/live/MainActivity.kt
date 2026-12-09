@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.FileProvider
+import com.playrx.live.audio.NightDriveDemo
 import com.playrx.live.audio.ArrangerStarter
 import com.playrx.live.audio.LiveScene
 import com.playrx.live.audio.PlayMode
@@ -158,13 +159,12 @@ class MainActivity : ComponentActivity() {
     private var chordSplit by mutableStateOf(128)
     private var clockHasPosition by mutableStateOf(false)
     private var clockTempo by mutableStateOf<Float?>(null)
-    private var chordCandidate: com.playrx.live.midi.ChordDetector.Chord? = null
-    private val commitChord = Runnable { engine.setLiveChord(chordCandidate) }
     private var lastTempoRequest = 0L
-    private var requestedTempo = 120f
+    @Volatile private var requestedTempo = 120f
     private var tempoRequest: java.util.concurrent.Future<*>? = null
     private var projectRequest = 0
     private var queuedProjectName by mutableStateOf<String?>(null)
+    private var loadingDemo by mutableStateOf(false)
     private var preparingProject by mutableStateOf(false)
     private val tempoWorker = Executors.newSingleThreadExecutor()
     private val clockExpired = Runnable {
@@ -432,6 +432,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun clearProjectQueue() {
+        loadingDemo = false
         projectRequest++
         preparingProject = false
         queuedProjectName = null
@@ -452,6 +453,46 @@ class MainActivity : ComponentActivity() {
         showScenes = false
         loadProject(name)
         dismissStartupCue()
+    }
+
+    private fun openDemo() {
+        if (loadingDemo || sampleAssignInProgress || sampleImportInProgress || engine.isRecording) return
+        clearProjectQueue()
+        val request = projectRequest
+        val data = NightDriveDemo.project()
+        val tempo = clockTempo ?: data.bpm
+        loadingDemo = true
+        Thread({
+            val result = runCatching {
+                val samples = SampleStore.installNightDrive(this)
+                val prepared = checkNotNull(engine.prepareProject(data, tempo) { id ->
+                    val info = samples.first { it.id == id }
+                    checkNotNull(SampleStore.decodeStored(this, info)).pcm to info
+                })
+                samples to prepared
+            }.getOrNull()
+            mainHandler.post {
+                if (isDestroyed || request != projectRequest) return@post
+                loadingDemo = false
+                val name = result?.let { ProjectStore.save(this, data.name) { data.copy(name = it) } }
+                if (result == null || name == null) {
+                    Toast.makeText(this, "Could not open Night Drive", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                sampleList = result.first
+                tempoRequest?.cancel(false)
+                engine.loadPreparedProject(result.second)
+                engine.setSongEnabled(false)
+                selectedTab = "LOOP"
+                selectedPanel = null
+                editPattern = false
+                showScenes = false
+                applyProjectUi(data, name, keepPlaying = false)
+                selectedPad = 4
+                launchScene("groove")
+                refreshProjectLists()
+            }
+        }, "playrx-demo").start()
     }
 
     private fun toggleScenes() {
@@ -483,7 +524,7 @@ class MainActivity : ComponentActivity() {
     private fun prepareClockTempo(tempo: Float) {
         requestedTempo = tempo
         tempoRequest?.cancel(false)
-        tempoRequest = tempoWorker.submit { engine.setTempo(tempo) }
+        tempoRequest = tempoWorker.submit { engine.setTempo(tempo) { requestedTempo == tempo } }
     }
 
     private fun receiveMidiPulse(pulse: MidiClockPulse) {
@@ -497,7 +538,7 @@ class MainActivity : ComponentActivity() {
         mainHandler.removeCallbacks(clockExpired)
         mainHandler.postDelayed(clockExpired, 500)
         val now = System.nanoTime()
-        if (abs(requestedTempo - (clockTempo ?: pulse.bpm)) >= 0.5f && now - lastTempoRequest >= 650_000_000L) {
+        if (abs(requestedTempo - (clockTempo ?: pulse.bpm)) >= 0.5f && now - lastTempoRequest >= 100_000_000L) {
             lastTempoRequest = now
             prepareClockTempo(clockTempo ?: pulse.bpm)
         }
@@ -513,7 +554,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun receiveMidiTransport(command: MidiEngine.Transport, beat: Double) {
+    private fun receiveMidiTransport(command: MidiEngine.Transport, beat: Double, timestamp: Long) {
         if (command == MidiEngine.Transport.PLAY) {
             if (!midiClockEnabled) {
                 engine.setPlaying(true)
@@ -524,8 +565,8 @@ class MainActivity : ComponentActivity() {
         if (!midiClockEnabled) return
         when (command) {
             MidiEngine.Transport.START, MidiEngine.Transport.CONTINUE -> {
-                engine.seekMidiClock(beat)
-                engine.setPlaying(true)
+                engine.startMidiTransport(beat, timestamp, restart = command == MidiEngine.Transport.START)
+                lastTempoRequest = 0L
                 isPlaying = true
             }
             MidiEngine.Transport.STOP -> {
@@ -726,6 +767,7 @@ class MainActivity : ComponentActivity() {
             queuedSceneId = queuedSceneId,
             queuedProjectName = queuedProjectName,
             preparingProject = preparingProject,
+            loadingDemo = loadingDemo,
             followLiveChords = followLiveChords,
             midiClockEnabled = midiClockEnabled,
             clockTempo = clockTempo,
@@ -768,6 +810,7 @@ class MainActivity : ComponentActivity() {
             sampleTranspose = engine.importedAssignment(selectedPad)?.transposeSemitones ?: 0,
             sampleFitLoopToBars = engine.importedAssignment(selectedPad)?.fitLoopToBars ?: false,
             sampleSnapToTempo = engine.importedAssignment(selectedPad)?.snapToTempo ?: true,
+            sampleFollowsChord = engine.padFollowsChordRoot(selectedPad),
             sampleFollowsProjectKey = engine.importedAssignment(selectedPad)?.followProjectKey ?: true,
             sampleCutToGrid = engine.importedAssignment(selectedPad)?.cutToGrid ?: false,
             sampleReverse = engine.importedAssignment(selectedPad)?.reverse ?: false,
@@ -850,6 +893,8 @@ class MainActivity : ComponentActivity() {
     private fun actions(): PlayRxActions = PlayRxActions(
         onDismissStartupCue = ::dismissStartupCue,
         onOpenStarter = ::openStarter,
+        onOpenDemo = ::openDemo,
+        onCancelDemo = ::clearProjectQueue,
         onQueueProject = ::queueProject,
         onCancelQueuedProject = ::clearProjectQueue,
         onScenesToggle = ::toggleScenes,
@@ -1026,6 +1071,10 @@ class MainActivity : ComponentActivity() {
                 sampleVersion++
             }
         },
+        onSampleFollowChord = { follow ->
+            engine.setPadChordFollow(selectedPad, follow)
+            sampleVersion++
+        },
         onSampleFollowKeyToggle = {
             val cur = engine.importedAssignment(selectedPad)
             if (cur != null) {
@@ -1062,6 +1111,9 @@ class MainActivity : ComponentActivity() {
             if (info != null) {
                 val updated = info.copy(originalKeyMidi = key, originalKeyMode = null)
                 engine.updateImportedSampleInfo(info.id, updated)
+                if (engine.importedAssignment(selectedPad)?.followChordRoot == null) {
+                    engine.setPadChordFollow(selectedPad, true)
+                }
                 sampleList = sampleList.map { if (it.id == info.id) updated else it }
                 SampleStore.updateSampleInfo(this, updated)
                 sampleVersion++
@@ -1477,9 +1529,7 @@ class MainActivity : ComponentActivity() {
         midiEngine.setChordSplit(chordSplit)
         midiEngine.onChordChanged = { chord ->
             chordText = chord?.name ?: "No chord"
-            chordCandidate = chord
-            mainHandler.removeCallbacks(commitChord)
-            if (chord != null) mainHandler.postDelayed(commitChord, 35)
+            engine.setLiveChord(chord)
         }
         midiEngine.onDeviceStatus = { status ->
             midiStatus = status
@@ -1519,7 +1569,6 @@ class MainActivity : ComponentActivity() {
         stopAudioPreview()
         midiEngine.close()
         mainHandler.removeCallbacks(clockExpired)
-        mainHandler.removeCallbacks(commitChord)
         tempoWorker.shutdownNow()
         engine.stop()
         super.onDestroy()

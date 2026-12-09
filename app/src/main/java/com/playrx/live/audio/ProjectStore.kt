@@ -46,7 +46,8 @@ data class ProjectData(
 
 object ProjectFile {
     fun padAssignmentToJson(pad: Int, sampleId: String, a: PadSample): String {
-        return "{\"pad\":$pad,\"sampleId\":\"$sampleId\"," +
+        val follow = a.followChordRoot?.let { "\"followChordRoot\":$it," }.orEmpty()
+        return "{${follow}\"pad\":$pad,\"sampleId\":\"$sampleId\"," +
             "\"playMode\":\"${a.playMode.name}\"," +
             "\"gain\":${a.gain},\"pan\":${a.pan}," +
             "\"transpose\":${a.transposeSemitones},\"octave\":${a.octaveShift}," +
@@ -76,6 +77,7 @@ object ProjectFile {
             octaveShift = intField("octave", 0),
             snapToTempo = boolField("snap", true),
             fitLoopToBars = boolField("fitBars", true),
+            followChordRoot = if ("\"followChordRoot\":" in obj) boolField("followChordRoot", false) else null,
             cutToGrid = boolField("cut", false),
             gridDivisionBeats = floatField("grid", 0.25f),
             reverse = boolField("reverse", false),

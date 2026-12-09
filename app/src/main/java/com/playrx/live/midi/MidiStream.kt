@@ -47,6 +47,7 @@ internal class MidiBeatClock {
     private var songTicks = 0L
     val beat: Double get() = songTicks / 24.0
     private val times = LongArray(49)
+    private val recentPeriods = DoubleArray(5)
     private var next = 0
     private var count = 0
     private var running = false
@@ -65,6 +66,15 @@ internal class MidiBeatClock {
         positionKnown = true
     }
 
+    private fun medianPeriod(end: Int): Double {
+        for (i in recentPeriods.indices) {
+            val newest = (end + times.size - 1 - i) % times.size
+            recentPeriods[i] = (times[newest] - times[(newest + times.size - 8) % times.size]) / 8.0
+        }
+        recentPeriods.sort()
+        return recentPeriods[2]
+    }
+
     fun tick(timestamp: Long): MidiClockPulse? {
         val position = beat.takeIf { running && positionKnown }
         if (running) songTicks++
@@ -75,7 +85,17 @@ internal class MidiBeatClock {
         times[next] = timestamp
         next = (next + 1) % times.size
         count = minOf(count + 1, times.size)
-        if (count < 5) return null
+        if (count < 3) return null
+
+        // Overlapping eight-clock spans reject isolated USB packet jitter.
+        // Discard the old tempo history once a majority confirms a step change.
+        if (count >= 22) {
+            val first = (next + times.size - count) % times.size
+            val previous = medianPeriod((first + 13) % times.size)
+            val median = medianPeriod(next)
+            if (previous > 0 && kotlin.math.abs(median - previous) > previous * 0.018 &&
+                recentPeriods[3] - recentPeriods[1] < previous * 0.018) count = 13
+        }
 
         // Fit timestamp against pulse number. USB packets can contain several
         // clocks with one timestamp; each clock still advances song position.
@@ -89,7 +109,7 @@ internal class MidiBeatClock {
             covariance += (i - center) * time
             sum += time
         }
-        val period = covariance * 12 / (count * (count * count - 1))
+        val period = if (count in 13..31) medianPeriod(next) else covariance * 12 / (count * (count * count - 1))
         if (period !in 7_000_000.0..110_000_000.0) return null
         val fittedTime = origin + (sum / count + center * period).toLong()
         return MidiClockPulse((60e9 / (period * 24)).toFloat(), minOf(timestamp, fittedTime), position)

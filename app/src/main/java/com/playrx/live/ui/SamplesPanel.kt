@@ -169,20 +169,25 @@ internal fun SampleSetupScreen(state: PlayRxState, actions: PlayRxActions, setup
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (!tempoValid) Text("Enter 30–260 BPM", color = MaterialTheme.colorScheme.error)
-                SourceKeyControl(sample.sourceKeyLabel(key), busy) { key = it }
+                SourceKeyControl(sample.sourceKeyLabel(key), busy) { selected ->
+                    key = selected
+                    if (selected != null && setup.followChordRoot == null) {
+                        actions.onSampleSetupChange(setup.copy(followChordRoot = true))
+                    }
+                }
             }
             val scroll = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)
             if (maxWidth >= 600.dp) {
                 Row(scroll, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { source() }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AssignmentControls(state, actions, setup, sourceBpm, busy)
+                        AssignmentControls(state, actions, setup, sample, key, sourceBpm, busy)
                     }
                 }
             } else {
                 Column(scroll, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     source()
-                    AssignmentControls(state, actions, setup, sourceBpm, busy)
+                    AssignmentControls(state, actions, setup, sample, key, sourceBpm, busy)
                 }
             }
         }
@@ -199,7 +204,7 @@ internal fun SampleSetupScreen(state: PlayRxState, actions: PlayRxActions, setup
 }
 
 @Composable
-private fun AssignmentControls(state: PlayRxState, actions: PlayRxActions, setup: PadSample, sourceBpm: Float?, busy: Boolean) {
+private fun AssignmentControls(state: PlayRxState, actions: PlayRxActions, setup: PadSample, sample: SampleInfo, key: Int?, sourceBpm: Float?, busy: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Destination", Modifier.weight(1f))
         PadSelector(setup.pad, enabled = !busy) { pad ->
@@ -245,10 +250,28 @@ private fun AssignmentControls(state: PlayRxState, actions: PlayRxActions, setup
             )
         }
     }
-    if (state.followLiveChords && SampleStore.categoryForColumn(SampleBank.columnOf(setup.pad)).followsProjectKey) {
-        Text("Set the source key to follow played chord roots.", style = MaterialTheme.typography.bodySmall, color = TextDim)
+    val target = sample.copy(category = SampleStore.categoryForColumn(SampleBank.columnOf(setup.pad)))
+    SampleChordControl(setup.followsChordRoot(target), state.followLiveChords, key, !busy) {
+        actions.onSampleSetupChange(setup.copy(followChordRoot = it))
     }
     if (setup.playMode == PlayMode.LOOP) LoopLaunchControl(setup, actions, busy)
+}
+
+@Composable
+internal fun SampleChordControl(follow: Boolean, projectEnabled: Boolean, source: Int?, enabled: Boolean, change: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Follow MIDI chord root")
+            val hint = when {
+                !follow -> null
+                source == null -> "Choose the sample’s source key."
+                !projectEnabled -> "Enable Follow played chords in MIDI settings."
+                else -> "Source ${pitchName(source)}"
+            }
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = TextDim)
+        }
+        Switch(checked = follow, onCheckedChange = change, enabled = enabled)
+    }
 }
 
 @Composable

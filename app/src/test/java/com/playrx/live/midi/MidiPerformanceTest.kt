@@ -59,4 +59,24 @@ class MidiPerformanceTest {
             if (i in 49..191 || i >= 242) assertEquals(bpm.toFloat(), pulse.bpm, 0.45f)
         }
     }
+
+    @Test fun locksWithinTwoIntervalsAndTracksSmallAndLargeTempoSteps() {
+        val clock = MidiBeatClock()
+        clock.start()
+        var now = 1_000_000_000L
+        var ticks = 0
+        for (tempo in listOf(130, 135, 145, 110)) {
+            repeat(96) { i ->
+                now += (60e9 / (24 * tempo)).toLong()
+                val jitter = if (ticks % 2 == 0) 900_000L else -900_000L
+                val pulse = clock.tick(now + jitter)
+                if (ticks >= 2) {
+                    assertNotNull(pulse)
+                    assertEquals(ticks / 24.0, pulse!!.beat!!, 1e-10)
+                    if (i >= 12) assertEquals("pulse $i at $tempo BPM", tempo.toFloat(), pulse.bpm, 0.65f)
+                }
+                ticks++
+            }
+        }
+    }
 }

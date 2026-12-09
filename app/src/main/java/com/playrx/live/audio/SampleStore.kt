@@ -100,6 +100,26 @@ object SampleStore {
         return info
     }
 
+    @Synchronized
+    internal fun installNightDrive(context: Context): List<SampleInfo> {
+        val library = loadManifest(context).associateBy { it.id }.toMutableMap()
+        for (clip in NightDriveDemo.clips) {
+            val info = clip.info
+            val file = sampleFile(context, info)
+            if (!file.isFile || file.length() != 44L + info.frames * 4L) {
+                check(writeAtomically(file) { temp ->
+                    context.assets.open("night-drive/${clip.asset}.wav").use { input ->
+                        temp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                })
+            }
+            library.putIfAbsent(info.id, info)
+        }
+        val samples = library.values.toList()
+        check(saveManifest(context, samples))
+        return samples
+    }
+
     /** Decode a stored sample back to planar PCM. */
     fun decodeStored(context: Context, info: SampleInfo): SampleEngine.WavData? {
         val file = sampleFile(context, info)

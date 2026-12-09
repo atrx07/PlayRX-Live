@@ -13,7 +13,7 @@ class MidiEngine(context: Context) {
     enum class Transport { PLAY, START, CONTINUE, STOP, POSITION }
 
     var onChordChanged: ((ChordDetector.Chord?) -> Unit)? = null
-    var onTransport: ((Transport, Double) -> Unit)? = null
+    var onTransport: ((Transport, Double, Long) -> Unit)? = null
     var onClockPulse: ((MidiClockPulse) -> Unit)? = null
     var onDeviceStatus: ((String) -> Unit)? = null
 
@@ -31,19 +31,19 @@ class MidiEngine(context: Context) {
             0xf8 -> clock.tick(timestamp)?.let { pulse -> deliver { onClockPulse?.invoke(pulse) } }
             0xfa -> {
                 clock.start()
-                transport(Transport.START)
+                transport(Transport.START, timestamp)
             }
             0xfb -> {
                 clock.resume()
-                transport(Transport.CONTINUE)
+                transport(Transport.CONTINUE, timestamp)
             }
             0xfc -> {
                 clock.stop()
-                transport(Transport.STOP)
+                transport(Transport.STOP, timestamp)
             }
             0xf2 -> {
                 clock.position(first + (second shl 7))
-                transport(Transport.POSITION)
+                transport(Transport.POSITION, timestamp)
             }
             else -> when (status shr 4) {
                 8, 9 -> {
@@ -54,7 +54,7 @@ class MidiEngine(context: Context) {
                 11 -> if (first == 120 || first == 123) {
                     held.removeAll { it / 128 == (status and 15) }
                     reportChord()
-                } else if (first == 0x7a && second > 0) transport(Transport.PLAY)
+                } else if (first == 0x7a && second > 0) transport(Transport.PLAY, timestamp)
             }
         }
     }
@@ -128,9 +128,9 @@ class MidiEngine(context: Context) {
         deliver { onChordChanged?.invoke(chord) }
     }
 
-    private fun transport(command: Transport) {
+    private fun transport(command: Transport, timestamp: Long) {
         val beat = clock.beat
-        deliver { onTransport?.invoke(command, beat) }
+        deliver { onTransport?.invoke(command, beat, timestamp) }
     }
 
     private fun deliver(action: () -> Unit) {

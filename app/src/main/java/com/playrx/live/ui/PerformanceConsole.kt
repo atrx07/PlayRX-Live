@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -537,10 +538,11 @@ private fun WorkspaceContent(state: PlayRxState, actions: PlayRxActions, isLands
                 }
                 if (state.showStartupCue && state.selectedPanel == null) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        OpenStarterButton(state, actions, demo = true)
                         ConsoleButton("Try Pad 1", highlighted = true) { actions.onPadClick(StarterLoopPad) }
                         OpenStarterButton(state, actions)
                         ConsoleButton("Hide hint", onClick = actions.onDismissStartupCue)
