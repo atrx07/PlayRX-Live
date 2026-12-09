@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlin.math.roundToInt
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -223,8 +224,50 @@ class SampleEngineTest {
         assertEquals(DetectedKey(0, KeyMode.MAJOR), SampleEngine.detectKey(major, 44100))
         assertEquals(DetectedKey(2, KeyMode.MINOR), SampleEngine.detectKey(minor, 44100))
         assertNull(SampleEngine.detectKey(FloatArray(88200), 44100))
-        assertNull(SampleEngine.detectKey(SampleEngine.sineTone(440.0, 2.0), 44100))
+        assertEquals(DetectedKey(9, null), SampleEngine.detectKey(SampleEngine.sineTone(440.0, 2.0), 44100))
+        val bb = 58.27047
+        assertEquals(DetectedKey(10, null), SampleEngine.detectKey(triad(bb, 2 * bb, 3 * bb, 5 * bb), 44100))
+        assertEquals(DetectedKey(10, KeyMode.MAJOR), SampleEngine.detectKey(triad(bb, 73.416, 87.307), 44100))
+        val plucked = FloatArray(88200) { frame ->
+            val t = (frame % 22050) / 44100.0
+            val phase = 2 * kotlin.math.PI * 233.08188 * frame / 44100
+            val env = minOf(1.0, t / 0.012) * kotlin.math.exp(-5 * t) * minOf(1.0, (0.5 - t) / 0.025)
+            (env * (kotlin.math.sin(phase) + 0.25 * kotlin.math.sin(2 * phase) + 0.12 * kotlin.math.sin(3 * phase))).toFloat()
+        }
+        assertEquals(DetectedKey(10, null), SampleEngine.detectKey(plucked, 44100))
         assertNull(SampleEngine.detectKey(clickTrack(120f, 4.0), 44100))
+    }
+
+    @Test
+    fun explicitSamplePackLabelsAndUnlabeledAudioUseIndependentSources() {
+        val audio = SampleEngine.sineTone(440.0, 1.0)
+        val labeled = SampleEngine.analyzeSource("Loop_130 BPM_B♭ Min.wav", audio, 44100)
+        assertEquals(SampleEngine.SourceMetadata(130f, DetectedKey(10, KeyMode.MINOR)), labeled)
+        val partial = SampleEngine.analyzeSource("Bass_95bpm.wav", audio, 44100)
+        assertEquals(SampleEngine.SourceMetadata(95f, DetectedKey(9, null)), partial)
+        val unlabeled = SampleEngine.analyzeSource("Main-B.wav", audio, 44100)
+        assertEquals(SampleEngine.SourceMetadata(null, DetectedKey(9, null)), unlabeled)
+    }
+
+    @Test
+    fun aNativeTempoLoopKeepsItsInteriorSamplesAtFractionalBarLengths() {
+        val size = (44100 * 240.0 * 4 / 136).roundToInt()
+        val src = FloatArray(size) { i -> kotlin.math.sin(i * 0.17).toFloat() }
+        val out = SampleEngine.renderPadSample(src, assignment().copy(playMode = PlayMode.LOOP),
+            info(bpm = 136f, cat = SampleCategory.MELODY), 136f, 0)
+        assertEquals(src.size, out.size)
+        org.junit.Assert.assertArrayEquals(src.copyOfRange(128, size - 128), out.copyOfRange(128, size - 128), 0f)
+    }
+
+    @Test
+    fun tempoSyncCanPreserveAPhraseWithAnExtraBeat() {
+        val source = SampleEngine.sineTone(220.0, 2.5)
+        val pad = assignment().copy(playMode = PlayMode.LOOP, snapToTempo = true, fitLoopToBars = false)
+        val info = info(bpm = 120f, cat = SampleCategory.MELODY)
+        val native = SampleEngine.renderPadSample(source, pad, info, 120f, 0)
+        assertEquals(source.size, native.size)
+        val slower = SampleEngine.renderPadSample(source, pad, info, 100f, 0)
+        assertEquals(3 * 44100.0, slower.size.toDouble(), 1.0)
     }
 
     private fun clickTrack(bpm: Float, seconds: Double, sampleRate: Int = 44100): FloatArray {

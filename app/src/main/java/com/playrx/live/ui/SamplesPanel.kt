@@ -46,10 +46,13 @@ internal fun PlayMode.label(): String = when (this) {
     PlayMode.GATE -> "Gate"
 }
 
+private val sourcePitchNames = listOf("C", "C# / D♭", "D", "D# / E♭", "E", "F", "F# / G♭", "G", "G# / A♭", "A", "A# / B♭", "B")
+
 private fun SampleInfo.sourceKeyLabel(key: Int?): String {
     if (key == null) return "Unknown"
     val mode = originalKeyMode.takeIf { key == originalKeyMidi }
-    return if (mode == null) pitchName(key) else "${pitchName(key)} ${mode.name.lowercase()}"
+    val name = sourcePitchNames[key.mod(12)]
+    return if (mode == null) name else "$name ${mode.name.lowercase()}"
 }
 
 @Composable
@@ -226,6 +229,9 @@ private fun AssignmentControls(state: PlayRxState, actions: PlayRxActions, setup
             enabled = !busy,
         )
     }
+    if (setup.snapToTempo && setup.playMode == PlayMode.LOOP && sourceBpm != null) {
+        FitLoopControl(setup.fitLoopToBars, !busy) { actions.onSampleSetupChange(setup.copy(fitLoopToBars = it)) }
+    }
     if (setup.snapToTempo && sourceBpm == null) {
         Text("Set a source BPM to sync this sample.", style = MaterialTheme.typography.bodySmall, color = TextDim)
     }
@@ -239,7 +245,18 @@ private fun AssignmentControls(state: PlayRxState, actions: PlayRxActions, setup
             )
         }
     }
+    if (state.followLiveChords && SampleStore.categoryForColumn(SampleBank.columnOf(setup.pad)).followsProjectKey) {
+        Text("Set the source key to follow played chord roots.", style = MaterialTheme.typography.bodySmall, color = TextDim)
+    }
     if (setup.playMode == PlayMode.LOOP) LoopLaunchControl(setup, actions, busy)
+}
+
+@Composable
+internal fun FitLoopControl(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Fit length to whole bars", Modifier.weight(1f))
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+    }
 }
 
 @Composable
@@ -252,7 +269,7 @@ private fun SourceKeyControl(label: String, busy: Boolean, onSelect: (Int?) -> U
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 for (key in listOf(null) + (0..11)) {
                     DropdownMenuItem(
-                        text = { Text(key?.let(::pitchName) ?: "Unknown") },
+                        text = { Text(key?.let { sourcePitchNames[it] } ?: "Unknown") },
                         onClick = {
                             expanded = false
                             onSelect(key)

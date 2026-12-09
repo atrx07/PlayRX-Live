@@ -54,7 +54,7 @@ enum class PlayMode { LOOP, ONE_SHOT, GATE }
 
 enum class KeyMode { MAJOR, MINOR }
 
-data class DetectedKey(val pitchClass: Int, val mode: KeyMode)
+data class DetectedKey(val pitchClass: Int, val mode: KeyMode?)
 
 enum class SampleCategory {
     DRUM, BASS, MELODY, PAD, VOX, FX, OTHER;
@@ -110,6 +110,7 @@ data class PadSample(
     /** Retrigger count for ONE_SHOT / GATE pads (1 = once).
      * LOOP pads ignore it — they loop until stopped. */
     val repeatCount: Int = 1,
+    val fitLoopToBars: Boolean = true,
 )
 
 object SampleEngine {
@@ -449,15 +450,15 @@ object SampleEngine {
         // length after the tempo stretch, round it to whole bars,
         // and stretch once to that length instead of twice.
         val grain = if (info.category == SampleCategory.DRUM) 1024 else 2048
-        if (assignment.playMode == PlayMode.LOOP && assignment.snapToTempo &&
+        if (assignment.playMode == PlayMode.LOOP && assignment.fitLoopToBars && assignment.snapToTempo &&
             (info.originalBpm ?: 0f) > 0f && projectBpm > 0f && buf.size > 4096
         ) {
             val afterTempo = (buf.size / stretchRate).toInt()
-            val barFrames = gridFrames(outRate, projectBpm, 4f)
+            val barFrames = outRate * 240.0 / projectBpm
             if (barFrames > 0) {
                 val bars = maxOf(1, ((afterTempo.toDouble() / barFrames) + 0.5).toInt())
-                val target = bars * barFrames
-                if (target != afterTempo) {
+                val target = (bars * barFrames).roundToInt()
+                if (kotlin.math.abs(target - afterTempo) > 1) {
                     stretchRate = buf.size.toDouble() / target
                 }
             }
@@ -486,6 +487,22 @@ object SampleEngine {
         }
     }
 
+
+    data class SourceMetadata(val bpm: Float?, val key: DetectedKey?)
+
+    private val bpmLabel = Regex("""(?i)(?<![\p{L}\d.])(\d{2,3}(?:\.\d{1,2})?)[ _-]*bpm(?![\p{L}\d])""")
+    private val keyLabel = Regex("""(?i)(?<![\p{L}\d])([A-G])([#♯b♭]?)[ _-]*(major|minor|maj|min|m)(?![\p{L}\d])""")
+
+    fun analyzeSource(name: String, frames: FloatArray, sampleRate: Int): SourceMetadata {
+        val stem = name.substringBeforeLast('.', name)
+        val labeledBpm = bpmLabel.find(stem)?.groupValues?.get(1)?.toFloatOrNull()?.takeIf { it in 30f..260f }
+        val labeledKey = keyLabel.find(stem)?.let { match ->
+            val (letter, accidental, mode) = match.destructured
+            val note = parseNoteName(letter + accidental.replace('♯', '#').replace('♭', 'b').lowercase())
+            note?.let { DetectedKey(it.mod(12), if (mode == "M" || mode.startsWith("maj", true)) KeyMode.MAJOR else KeyMode.MINOR) }
+        }
+        return SourceMetadata(labeledBpm ?: detectBpm(frames, sampleRate), labeledKey ?: detectKey(frames, sampleRate))
+    }
 
     /**
      * Autodetect a sample's tempo (2026-11-02, user request).
@@ -684,11 +701,13 @@ object SampleEngine {
         val candidates = mutableListOf<Pair<Float, Float>>()
         val low = autocorrPeak(rmsEnvelope(lowPass = true))
         val full = autocorrPeak(rmsEnvelope(lowPass = false))
-        val flux = autocorrPeak(fluxEnvelope())
+        val onset = fluxEnvelope()
+        val flux = autocorrPeak(onset)
         if (low != null) candidates.add(low)
         if (full != null) candidates.add(full)
         if (flux != null) candidates.add(flux)
-        if (candidates.isEmpty()) return null
+        val gridTempo = loopGridTempo(onset, frames.size, sampleRate, hop)
+        if (candidates.isEmpty()) return gridTempo
         // Cluster candidates within 4 BPM, sum peaks per cluster.
         val clusters = mutableListOf<MutableList<Pair<Float, Float>>>()
         for (cand in candidates.sortedBy { it.first }) {
@@ -705,7 +724,7 @@ object SampleEngine {
             bpm = low.first
         }
         // Bar snap, tightened to 3%: loops are whole bars.
-        val durationSec = data.size.toDouble() / sampleRate
+        val durationSec = frames.size.toDouble() / sampleRate
         var snapped = bpm
         var bestErr = 0.03f
         for (beats in listOf(4, 8, 16, 32, 64)) {
@@ -714,7 +733,45 @@ object SampleEngine {
             val err = kotlin.math.abs(candidate - bpm) / bpm
             if (err < bestErr) { bestErr = err; snapped = candidate }
         }
-        return snapped
+        if (snapped != bpm || gridTempo == null) return snapped
+        return gridTempo
+    }
+
+    /** A trimmed loop suggests a few possible tempos. Accept one only when
+     * distinct attacks repeatedly land at the same subdivision phase. */
+    private fun loopGridTempo(onset: FloatArray, length: Int, sampleRate: Int, hop: Int): Float? {
+        val threshold = (onset.maxOrNull() ?: return null) * 0.12f
+        if (threshold <= 0) return null
+        val attacks = (2 until onset.size - 2).filter { i ->
+            onset[i] > threshold && onset[i] > onset[i - 1] && onset[i] >= onset[i + 1] &&
+                onset[i] > onset[i - 2] && onset[i] >= onset[i + 2]
+        }
+        if (attacks.size < 6 || attacks.last() - attacks.first() < onset.size / 2) return null
+        val weight = attacks.sumOf { onset[it].toDouble() }
+        fun coherence(bpm: Double, subdivision: Int): Double {
+            val radiansPerHop = 2 * PI * bpm * subdivision * hop / (60 * sampleRate)
+            var x = 0.0
+            var y = 0.0
+            for (i in attacks) {
+                x += onset[i] * kotlin.math.cos(i * radiansPerHop)
+                y += onset[i] * sin(i * radiansPerHop)
+            }
+            return kotlin.math.hypot(x, y) / weight
+        }
+        // Prefer a conventional quarter-note interpretation in half/double-time ties.
+        var best: Float? = null
+        var bestScore = 0.36
+        for (beats in listOf(4, 8, 16, 32, 64, 128, 256)) {
+            val bpm = beats * 60.0 * sampleRate / length
+            if (bpm !in 60.0..200.0) continue
+            val alignment = maxOf(coherence(bpm, 2), coherence(bpm, 4))
+            val score = alignment - if (bpm in 80.0..165.0) 0.0 else 0.08
+            if (score > bestScore) {
+                bestScore = score
+                best = bpm.toFloat()
+            }
+        }
+        return best
     }
 
     /** Mean-removal + flat-envelope guard, shared by all envelopes. */
@@ -732,11 +789,12 @@ object SampleEngine {
     /**
      * Estimate major/minor key from spectral peaks spread across the clip.
      * Ignore weak, broadband and ambiguous results so a drum hit or a
-     * single note does not become a source key for automatic transposition.
+     * noisy transient does not become a source key for automatic transposition.
+     * A sustained fundamental can establish pitch class without establishing mode.
      */
     fun detectKey(frames: FloatArray, sampleRate: Int): DetectedKey? {
         val size = 16384
-        if (sampleRate < 8000 || frames.size < sampleRate / 3) return null
+        if (sampleRate < 8000 || frames.size < sampleRate / 8) return null
         val windowSize = minOf(size, frames.size)
         val window = DoubleArray(windowSize) { 0.5 - 0.5 * kotlin.math.cos(2 * PI * it / (windowSize - 1)) }
         val re = DoubleArray(size)
@@ -744,8 +802,12 @@ object SampleEngine {
         val magnitude = DoubleArray(size / 2)
         val chroma = DoubleArray(12)
         val windows = (1 + (frames.size - windowSize) / (windowSize / 2)).coerceAtMost(16)
-        val firstBin = (65.0 * size / sampleRate).toInt().coerceAtLeast(2)
+        val firstBin = (30.0 * size / sampleRate).toInt().coerceAtLeast(2)
         val lastBin = minOf((2200.0 * size / sampleRate).toInt(), magnitude.lastIndex - 1)
+        val singleNotes = IntArray(12)
+        var tonalWindows = 0
+        val frequencies = DoubleArray(lastBin + 1)
+        val strengths = DoubleArray(lastBin + 1)
         for (index in 0 until windows) {
             val start = if (windows == 1) 0 else ((frames.size - windowSize).toLong() * index / (windows - 1)).toInt()
             re.fill(0.0)
@@ -759,6 +821,7 @@ object SampleEngine {
             if (peak < 0.01) continue
             val mean = (firstBin..lastBin).sumOf { magnitude[it] } / (lastBin - firstBin + 1)
             if (peak < 8 * mean) continue
+            var peaks = 0
             for (bin in firstBin..lastBin) {
                 val center = magnitude[bin]
                 val left = magnitude[bin - 1]
@@ -766,10 +829,40 @@ object SampleEngine {
                 if (center < 0.15 * peak || center <= left || center <= right) continue
                 val offset = 0.5 * (left - right) / (left - 2 * center + right)
                 val hz = (bin + offset) * sampleRate / size
-                val note = (69 + 12 * kotlin.math.log2(hz / 440.0)).roundToInt()
-                val interpolatedPeak = center - 0.25 * (left - right) * offset
-                chroma[note.mod(12)] += kotlin.math.sqrt(interpolatedPeak)
+                frequencies[peaks] = hz
+                strengths[peaks++] = center - 0.25 * (left - right) * offset
             }
+            if (peaks == 0) continue
+            tonalWindows++
+            var fundamentalPower = 0.0
+            var strongestPower = 0.0
+            var single = 0
+            for (i in 0 until peaks) {
+                // A strong fifth or third in the overtone series of one note
+                // is not evidence of a separate chord tone.
+                val overtone = (0 until i).any { lower ->
+                    val ratio = frequencies[i] / frequencies[lower]
+                    val harmonic = ratio.roundToInt()
+                    harmonic in 2..10 && kotlin.math.abs(ratio / harmonic - 1) < 0.009 &&
+                        strengths[lower] >= strengths[i] * 0.25
+                }
+                if (overtone) continue
+                val note = (69 + 12 * kotlin.math.log2(frequencies[i] / 440.0)).roundToInt().mod(12)
+                chroma[note] += kotlin.math.sqrt(strengths[i])
+                val power = strengths[i] * strengths[i]
+                fundamentalPower += power
+                if (power > strongestPower) {
+                    strongestPower = power
+                    single = note
+                }
+            }
+            // Short attacks can put weak sidebands around the same pitched note.
+            if (strongestPower >= fundamentalPower * 0.90) singleNotes[single]++
+        }
+        val single = singleNotes.indices.maxBy { singleNotes[it] }
+        if (tonalWindows > 0 && singleNotes[single] >= tonalWindows * 0.9 &&
+            tonalWindows >= (windows + 1) / 2) {
+            return DetectedKey(single, null)
         }
         val strongest = chroma.maxOrNull() ?: return null
         if (strongest == 0.0 || chroma.count { it >= strongest * 0.12 } < 3) return null

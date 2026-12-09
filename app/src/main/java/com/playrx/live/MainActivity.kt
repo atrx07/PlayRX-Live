@@ -153,11 +153,11 @@ class MainActivity : ComponentActivity() {
     private var queuedSceneId by mutableStateOf<String?>(null)
     private var showScenes by mutableStateOf(false)
     private var sceneName by mutableStateOf("")
-    private var followLiveChords by mutableStateOf(false)
+    private var followLiveChords by mutableStateOf(true)
     private var midiClockEnabled by mutableStateOf(false)
     private var chordSplit by mutableStateOf(128)
+    private var clockHasPosition by mutableStateOf(false)
     private var clockTempo by mutableStateOf<Float?>(null)
-    private var midiTransportStarted = false
     private var chordCandidate: com.playrx.live.midi.ChordDetector.Chord? = null
     private val commitChord = Runnable { engine.setLiveChord(chordCandidate) }
     private var lastTempoRequest = 0L
@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
     private val tempoWorker = Executors.newSingleThreadExecutor()
     private val clockExpired = Runnable {
         clockTempo = null
+        clockHasPosition = false
         prepareClockTempo(bpm)
     }
     private lateinit var initialProjectRevision: ProjectRevision
@@ -214,7 +215,7 @@ class MainActivity : ComponentActivity() {
         sampleImportMessage = null
         val mode = if (SampleBank.isLoopPad(pad)) PlayMode.LOOP else PlayMode.ONE_SHOT
         sampleSetup = PadSample(
-            pad = pad, sampleId = id, playMode = mode, snapToTempo = defaultSnapToTempo, followProjectKey = false,
+            pad = pad, sampleId = id, playMode = mode, snapToTempo = defaultSnapToTempo, followProjectKey = false, fitLoopToBars = false,
             quantizeBeats = if (mode == PlayMode.LOOP) defaultQuantizeBeats else 0f,
         )
     }
@@ -488,11 +489,15 @@ class MainActivity : ComponentActivity() {
     private fun receiveMidiPulse(pulse: MidiClockPulse) {
         if (!midiClockEnabled || !pulse.isFresh(System.nanoTime())) return
         engine.acceptMidiClock(pulse)
-        clockTempo = (pulse.bpm * 10).roundToInt() / 10f
+        clockHasPosition = pulse.beat != null
+        val previous = clockTempo
+        if (previous == null || abs(previous - pulse.bpm) > 0.7f) {
+            clockTempo = pulse.bpm.roundToInt().toFloat()
+        }
         mainHandler.removeCallbacks(clockExpired)
         mainHandler.postDelayed(clockExpired, 500)
         val now = System.nanoTime()
-        if (abs(requestedTempo - pulse.bpm) >= 0.6f && now - lastTempoRequest >= 650_000_000L) {
+        if (abs(requestedTempo - (clockTempo ?: pulse.bpm)) >= 0.5f && now - lastTempoRequest >= 650_000_000L) {
             lastTempoRequest = now
             prepareClockTempo(clockTempo ?: pulse.bpm)
         }
@@ -505,7 +510,6 @@ class MainActivity : ComponentActivity() {
         if (!enabled) {
             mainHandler.removeCallbacks(clockExpired)
             clockExpired.run()
-            midiTransportStarted = false
         }
     }
 
@@ -520,10 +524,9 @@ class MainActivity : ComponentActivity() {
         if (!midiClockEnabled) return
         when (command) {
             MidiEngine.Transport.START, MidiEngine.Transport.CONTINUE -> {
-                if (command == MidiEngine.Transport.START || !midiTransportStarted) engine.seekMidiClock(beat)
+                engine.seekMidiClock(beat)
                 engine.setPlaying(true)
                 isPlaying = true
-                midiTransportStarted = true
             }
             MidiEngine.Transport.STOP -> {
                 engine.setPlaying(false)
@@ -726,6 +729,7 @@ class MainActivity : ComponentActivity() {
             followLiveChords = followLiveChords,
             midiClockEnabled = midiClockEnabled,
             clockTempo = clockTempo,
+            clockHasPosition = clockHasPosition,
             chordSplit = chordSplit,
             hasUnsavedWork = projectRevision() != (savedProjectRevision ?: initialProjectRevision),
             projects = projects,
@@ -762,6 +766,7 @@ class MainActivity : ComponentActivity() {
             selectedPadSampleName = engine.importedSampleName(selectedPad),
             samplePlayMode = (engine.importedAssignment(selectedPad)?.playMode?.name ?: "LOOP"),
             sampleTranspose = engine.importedAssignment(selectedPad)?.transposeSemitones ?: 0,
+            sampleFitLoopToBars = engine.importedAssignment(selectedPad)?.fitLoopToBars ?: false,
             sampleSnapToTempo = engine.importedAssignment(selectedPad)?.snapToTempo ?: true,
             sampleFollowsProjectKey = engine.importedAssignment(selectedPad)?.followProjectKey ?: true,
             sampleCutToGrid = engine.importedAssignment(selectedPad)?.cutToGrid ?: false,
@@ -1005,6 +1010,12 @@ class MainActivity : ComponentActivity() {
             val cur = engine.importedAssignment(selectedPad)
             if (cur != null) {
                 engine.updateImportedAssignment(selectedPad, cur.copy(transposeSemitones = semitones))
+                sampleVersion++
+            }
+        },
+        onFitLoopToBars = { enabled ->
+            engine.importedAssignment(selectedPad)?.let {
+                engine.updateImportedAssignment(selectedPad, it.copy(fitLoopToBars = enabled))
                 sampleVersion++
             }
         },
@@ -1435,6 +1446,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         engine.setProjectKey(projectKeyMidi)
+        engine.setFollowLiveChords(followLiveChords)
         sampleList = SampleStore.loadManifest(this)
         engine.setTempo(bpm)
         engine.masterVolume = masterVolume

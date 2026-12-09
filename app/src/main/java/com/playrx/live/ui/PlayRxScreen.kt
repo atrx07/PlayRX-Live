@@ -221,7 +221,9 @@ private fun MidiControls(state: PlayRxState, actions: PlayRxActions) {
             Text("Follow USB MIDI clock", color = TextMain)
             if (state.midiClockEnabled) {
                 Text(
-                    state.clockTempo?.let { "${bpmText(it)} BPM from MIDI" } ?: "Waiting for clock · using project BPM",
+                    state.clockTempo?.let {
+                        "${bpmText(it)} BPM from MIDI · " + if (state.clockHasPosition) "Following keyboard bars" else "Waiting for keyboard transport"
+                    } ?: "Waiting for clock · using project BPM",
                     color = TextDim, style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -232,7 +234,7 @@ private fun MidiControls(state: PlayRxState, actions: PlayRxActions) {
         Column(Modifier.weight(1f)) {
             Text("Follow played chords", color = TextMain)
             if (state.followLiveChords) Text(
-                "Built-in bass, synth and pad parts", color = TextDim,
+                "Built-in parts follow chord voicings. Keyed melodic samples follow the chord root.", color = TextDim,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -808,6 +810,9 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                         valueRange = 30f..260f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
                     )
+                    if (state.samplePlayMode == "LOOP" && state.sampleSnapToTempo && state.sampleOriginalBpm != null) {
+                        FitLoopControl(state.sampleFitLoopToBars, true, actions.onFitLoopToBars)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = actions.onSampleDetectTempo,

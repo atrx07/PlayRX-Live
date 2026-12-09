@@ -44,11 +44,11 @@ data class MidiClockPulse(val bpm: Float, val timestampNanos: Long, val beat: Do
 
 /** Converts 24 MIDI clocks per quarter note to a smoothed tempo and an optional song position. */
 internal class MidiBeatClock {
-    var beat = 0.0
-        private set
-    private var lastNanos = 0L
-    private var pulseNanos = 0.0
-    private var intervals = 0
+    private var songTicks = 0L
+    val beat: Double get() = songTicks / 24.0
+    private val times = LongArray(49)
+    private var next = 0
+    private var count = 0
     private var running = false
     private var positionKnown = false
 
@@ -61,25 +61,37 @@ internal class MidiBeatClock {
     fun stop() { running = false }
 
     fun position(sixteenths: Int) {
-        beat = sixteenths / 4.0
+        songTicks = sixteenths.toLong() * 6
         positionKnown = true
     }
 
     fun tick(timestamp: Long): MidiClockPulse? {
         val position = beat.takeIf { running && positionKnown }
-        if (running) beat += 1.0 / 24
-        val delta = timestamp - lastNanos
-        if (lastNanos != 0L && delta == 0L) return null
-        if (lastNanos == 0L || delta !in 7_000_000L..110_000_000L) {
-            pulseNanos = 0.0
-            intervals = 0
-        } else {
-            pulseNanos = if (intervals == 0) delta.toDouble()
-            else pulseNanos + (delta - pulseNanos) * 0.15
-            intervals++
+        if (running) songTicks++
+        if (count > 0) {
+            val gap = timestamp - times[(next + times.size - 1) % times.size]
+            if (gap < 0 || gap > 250_000_000L) count = 0
         }
-        lastNanos = timestamp
-        if (intervals < 4) return null
-        return MidiClockPulse((60e9 / (pulseNanos * 24)).toFloat(), timestamp, position)
+        times[next] = timestamp
+        next = (next + 1) % times.size
+        count = minOf(count + 1, times.size)
+        if (count < 5) return null
+
+        // Fit timestamp against pulse number. USB packets can contain several
+        // clocks with one timestamp; each clock still advances song position.
+        val oldest = (next + times.size - count) % times.size
+        val origin = times[oldest]
+        val center = (count - 1) / 2.0
+        var covariance = 0.0
+        var sum = 0.0
+        for (i in 0 until count) {
+            val time = (times[(oldest + i) % times.size] - origin).toDouble()
+            covariance += (i - center) * time
+            sum += time
+        }
+        val period = covariance * 12 / (count * (count * count - 1))
+        if (period !in 7_000_000.0..110_000_000.0) return null
+        val fittedTime = origin + (sum / count + center * period).toLong()
+        return MidiClockPulse((60e9 / (period * 24)).toFloat(), minOf(timestamp, fittedTime), position)
     }
 }

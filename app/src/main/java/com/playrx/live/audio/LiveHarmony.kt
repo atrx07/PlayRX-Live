@@ -8,7 +8,9 @@ import kotlin.math.sin
 internal data class LiveVoicing(val bass: Pcm, val chord: Pcm)
 
 internal object LiveHarmony {
-    private val notes = (24..71).associateWith { midi ->
+    private val notes = java.util.concurrent.ConcurrentHashMap<Int, Pcm>()
+
+    private fun note(midi: Int): Pcm = notes.computeIfAbsent(midi) {
         val frequency = ScaleKeyboard.frequency(midi)
         Pcm(FloatArray((SampleBank.SAMPLE_RATE * 0.8).toInt()) { frame ->
             val t = frame.toDouble() / SampleBank.SAMPLE_RATE
@@ -20,8 +22,8 @@ internal object LiveHarmony {
     }
 
     fun voicing(chord: ChordDetector.Chord): LiveVoicing {
-        val bass = notes.getValue(24 + chord.bassPitchClass)
-        val voices = chord.intervals.map { notes.getValue(48 + chord.rootPitchClass + it).left }
+        val bass = note(24 + chord.bassPitchClass)
+        val voices = chord.intervals.map { note(48 + chord.rootPitchClass + it).left }
         val pad = FloatArray(voices.first().size) { frame ->
             (voices.sumOf { it[frame].toDouble() } / voices.size).toFloat()
         }

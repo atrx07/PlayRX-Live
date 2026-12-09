@@ -179,4 +179,105 @@ class LivePerformanceTest {
         assertTrue(energy(major, 164.81) > 4 * energy(major, 155.56))
         assertTrue(energy(minor, 155.56) > 4 * energy(minor, 164.81))
     }
+
+    @Test
+    fun runningImportedLoopFollowsChordRootAndDrumsStayAtSourcePitch() {
+        val bb = 233.08188
+        val c = 261.62557
+        for (pad in listOf(4, 0)) {
+            val engine = PlaybackEngine()
+            val src = SampleEngine.sineTone(bb, 1.0)
+            val info = SampleInfo("bb", "Bb", "bb.wav", 44100, 1, src.size, null, 10,
+                SampleStore.categoryForColumn(pad))
+            engine.assignImportedSample(pad, src,
+                PadSample(pad, "bb", PlayMode.LOOP, snapToTempo = false, followProjectKey = false), info)
+            engine.setFollowLiveChords(true)
+            engine.triggerPad(pad)
+            val block = ShortArray(512 * 2)
+            fun powerRatio(): Double {
+                repeat(4) { engine.renderBlock(block) } // allow the overlap to settle
+                val signal = DoubleArray(8192)
+                repeat(16) { n ->
+                    engine.renderBlock(block)
+                    for (i in 0 until 512) signal[n * 512 + i] = block[i * 2].toDouble()
+                }
+                fun power(hz: Double): Double {
+                    var re = 0.0
+                    var im = 0.0
+                    for (i in signal.indices) {
+                        val angle = i * 2 * PI * hz / 44100
+                        re += signal[i] * cos(angle)
+                        im += signal[i] * sin(angle)
+                    }
+                    return re * re + im * im
+                }
+                return power(c) / power(bb)
+            }
+            assertTrue(powerRatio() < 0.1)
+            engine.setLiveChord(checkNotNull(ChordDetector.detect(setOf(48, 52, 55))))
+            val ratio = powerRatio()
+            assertTrue("pad=$pad C/B-flat energy=$ratio", if (pad == 4) ratio > 10 else ratio < 0.1)
+            assertEquals(setOf(pad), engine.activeLoopPads())
+            engine.setFollowLiveChords(false)
+            assertTrue(powerRatio() < 0.1)
+        }
+    }
+
+    @Test
+    fun externalClockCorrectsAWholeBarAtOutputPresentationTime() {
+        val engine = PlaybackEngine()
+        engine.setMidiClockEnabled(true)
+        engine.setPlaying(true)
+        var bar = 0
+        var beat = 0
+        engine.onTransportPositionChanged = { b, q, _ -> bar = b; beat = q }
+        val now = 1_000_000_000L
+        engine.acceptMidiClock(com.playrx.live.midi.MidiClockPulse(120f, now, 7.9))
+        engine.renderBlock(ShortArray(1024), now, now + 60_000_000L)
+        assertEquals(3, bar)
+        assertEquals(1, beat)
+        engine.seekMidiClock(0.0)
+        engine.renderBlock(ShortArray(1024), now + 20_000_000L)
+        assertEquals(1, bar)
+        assertEquals(1, beat)
+    }
+
+    @Test
+    fun drumDownbeatsReachTheSimulatedOutputWithTheKeyboard() {
+        val engine = PlaybackEngine()
+        val rate = SampleBank.SAMPLE_RATE
+        val bpm = 130f
+        val beatFrames = rate * 60.0 / bpm
+        val origin = 1_000_000_000L
+        val queuedFrames = 1024
+        val click = FloatArray(512) { if (it < 32) 0.8f else 0f }
+        engine.assignImportedSample(0, click, PadSample(0, "kick", snapToTempo = false),
+            SampleInfo("kick", "Kick", "kick.wav", rate, 1, click.size, null, null, SampleCategory.DRUM))
+        engine.setStepCell(0, 0, StepCell(on = true))
+        engine.setMidiClockEnabled(true)
+        engine.setPlaying(true)
+        val pcm = ShortArray(256)
+        var tick = 0
+        var wasLoud = false
+        val attacks = mutableListOf<Int>()
+        for (frame in 0 until (beatFrames * 17).toInt() step 128) {
+            val now = origin + (frame * 1e9 / rate).toLong()
+            while (tick * beatFrames / 24 <= frame) {
+                val time = origin + (tick * 60e9 / (24 * bpm)).toLong()
+                engine.acceptMidiClock(com.playrx.live.midi.MidiClockPulse(bpm, time, tick / 24.0))
+                tick++
+            }
+            engine.renderBlock(pcm, now, now + (queuedFrames * 1e9 / rate).toLong())
+            for (i in 0 until 128) {
+                val loud = pcm[2 * i] > 1000
+                if (loud && !wasLoud) attacks.add(frame + i + queuedFrames)
+                wasLoud = loud
+            }
+        }
+        assertEquals(5, attacks.size)
+        for (bar in 1..4) {
+            val error = kotlin.math.abs(attacks[bar] - bar * 4 * beatFrames)
+            assertTrue("bar=${bar + 1} error=$error frames", error <= 130)
+        }
+    }
 }

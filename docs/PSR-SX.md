@@ -8,7 +8,7 @@ Open **Projects → Arranger Starter** and launch **Verse**. **Follow played cho
 
 Use **Below C4** in Project settings when playing a lead with your right hand. A keyboard that sends its style notes over MIDI can contribute extra notes to the detected chord. Choose the keyboard's MIDI settings to send the note parts you want PlayRX to hear.
 
-Imported audio has its own **Follow project key** option, which transposes it from its source key. Live chord following uses generated instruments.
+For an imported melody, confirm its **Source key** during assignment and use a Bass, Synth, Pad, Vox or FX lane. With **Follow played chords** on, a sounding sample shifts to the played root and keeps its timing. A B-flat melody moves up two semitones over C. A C major to C minor change keeps the recorded melody at the same pitch. Drum lanes keep their original tuning. **Follow project key** controls the tuning when there is no live chord.
 
 ## Clock
 

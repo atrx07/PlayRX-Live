@@ -41,4 +41,22 @@ class MidiPerformanceTest {
         clock.resume()
         assertEquals(8.0, clock.tick(origin + 98 * period)?.beat ?: -1.0, 1e-10)
     }
+
+    @Test
+    fun jitterAndBatchedUsbClocksKeepTempoAndBarPosition() {
+        val clock = MidiBeatClock()
+        clock.start()
+        val origin = 1_000_000_000L
+        var time = origin.toDouble()
+        var packetTime = origin
+        for (i in 0..384) {
+            val bpm = if (i < 192) 130 else 145
+            time += 60e9 / (bpm * 24)
+            val jitter = if (i % 2 == 0) 1_700_000 else -1_700_000
+            if (i % 13 != 1) packetTime = time.toLong() + jitter
+            val pulse = clock.tick(packetTime) ?: continue
+            assertEquals(i / 24.0, pulse.beat!!, 1e-10)
+            if (i in 49..191 || i >= 242) assertEquals(bpm.toFloat(), pulse.bpm, 0.45f)
+        }
+    }
 }

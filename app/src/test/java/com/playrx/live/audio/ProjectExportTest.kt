@@ -229,7 +229,7 @@ class ProjectExportTest {
         val assignment = PadSample(
             pad = 5, sampleId = "abc-1", playMode = PlayMode.LOOP,
             transposeSemitones = 3, snapToTempo = true, quantizeBeats = 4f,
-            repeatCount = 3,
+            repeatCount = 3, fitLoopToBars = false,
         )
         val json = ProjectFile.padAssignmentToJson(5, "abc-1", assignment)
         val parsed = ProjectFile.padAssignmentFromJson(json)
@@ -240,6 +240,9 @@ class ProjectExportTest {
         assertEquals(3, parsed.third.transposeSemitones)
         assertEquals(4f, parsed.third.quantizeBeats, 0.001f)
         assertEquals(3, parsed.third.repeatCount)
+        assertFalse(parsed.third.fitLoopToBars)
+        val legacy = json.replace("\"fitBars\":false,", "")
+        assertTrue(ProjectFile.padAssignmentFromJson(legacy)!!.third.fitLoopToBars)
         assertNull(ProjectFile.padAssignmentFromJson("{}"))
     }
 

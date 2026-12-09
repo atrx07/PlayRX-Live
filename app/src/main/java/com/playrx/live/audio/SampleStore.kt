@@ -76,7 +76,7 @@ object SampleStore {
         if (decoded.frames.isEmpty()) return null
 
         val analysis = decoded.pcm.analysisFrames()
-        val key = SampleEngine.detectKey(analysis, decoded.sampleRate)
+        val metadata = SampleEngine.analyzeSource(displayName, analysis, decoded.sampleRate)
         val info = SampleInfo(
             id = fileName,
             name = displayName,
@@ -84,10 +84,10 @@ object SampleStore {
             sampleRate = decoded.sampleRate,
             channels = decoded.channels,
             frames = decoded.frames.size,
-            originalBpm = SampleEngine.detectBpm(analysis, decoded.sampleRate),
-            originalKeyMidi = key?.pitchClass,
+            originalBpm = metadata.bpm,
+            originalKeyMidi = metadata.key?.pitchClass,
             category = category,
-            originalKeyMode = key?.mode,
+            originalKeyMode = metadata.key?.mode,
         )
         val file = sampleFile(context, info)
         if (!writeAtomically(file) { it.writeBytes(bytes) }) return null

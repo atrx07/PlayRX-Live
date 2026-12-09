@@ -50,7 +50,7 @@ object ProjectFile {
             "\"playMode\":\"${a.playMode.name}\"," +
             "\"gain\":${a.gain},\"pan\":${a.pan}," +
             "\"transpose\":${a.transposeSemitones},\"octave\":${a.octaveShift}," +
-            "\"snap\":${a.snapToTempo},\"cut\":${a.cutToGrid}," +
+            "\"snap\":${a.snapToTempo},\"fitBars\":${a.fitLoopToBars},\"cut\":${a.cutToGrid}," +
             "\"grid\":${a.gridDivisionBeats},\"reverse\":${a.reverse}," +
             "\"start\":${a.startFrame},\"end\":${a.endFrame}," +
             "\"fadeIn\":${a.fadeInFrames},\"fadeOut\":${a.fadeOutFrames}," +
@@ -75,6 +75,7 @@ object ProjectFile {
             transposeSemitones = intField("transpose", 0),
             octaveShift = intField("octave", 0),
             snapToTempo = boolField("snap", true),
+            fitLoopToBars = boolField("fitBars", true),
             cutToGrid = boolField("cut", false),
             gridDivisionBeats = floatField("grid", 0.25f),
             reverse = boolField("reverse", false),

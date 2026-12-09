@@ -259,3 +259,7 @@ old picker ~76 BPM, fixed picker 80 BPM. Workaround that
 always existed, and still works for any mis-detection:
 set Original BPM manually in EDIT (97 is not an octave
 error, so ×2/÷2 does not fix it — the slider does).
+
+Import reads explicit BPM and major/minor key labels in sample filenames. For missing fields it analyzes the audio. A stable single pitch can supply a root without a major/minor estimate. Short rhythmic loops can establish tempo from repeated attacks on a subdivision grid. The source BPM and key remain editable during assignment.
+
+New imported loops keep the source phrase length when syncing to tempo. **Fit length to whole bars** in assignment or Edit also stretches the phrase to the nearest complete bar count. Older saved assignments keep their previous whole-bar behavior. Launch quantization sets when the loop starts.

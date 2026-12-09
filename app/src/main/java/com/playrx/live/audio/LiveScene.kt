@@ -26,7 +26,7 @@ internal object LiveSceneFile {
             .filter { it in 0 until SampleBank.PAD_COUNT }.distinct())
     }
 
-    private val pattern = Regex("""\{"id":"([\w-]+)","label":"([\w-]+)","pattern":"([\w-]+)","pads":\[([\d,]*)\]}""")
+    private val pattern = Regex("""\{"id":"([\w-]+)","label":"([\w-]+)","pattern":"([\w-]+)","pads":\[([\d,]*)\]\}""")
 }
 
 /** Original patterns voiced by the built-in drum and harmony instruments. */
