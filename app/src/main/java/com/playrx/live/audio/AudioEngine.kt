@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import com.playrx.live.midi.ChordDetector
 import com.playrx.live.midi.MidiClockPulse
+import com.playrx.live.midi.MidiEngine
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -248,7 +249,7 @@ object SampleBank {
     }
 }
 
-class PlaybackEngine {
+class PlaybackEngine : MidiEngine.TimingTarget {
     // Playback mutations and rendering share the engine monitor. Each block
     // observes one state, and AudioTrack writes and sample processing stay outside it.
     @Volatile
@@ -747,7 +748,7 @@ class PlaybackEngine {
         switchBlend = 128
         activateProject(project)
         val scene = project.data.liveScenes.firstOrNull()
-        if (scene != null) applyScene(scene)
+        if (scene != null) applyScene(scene, projectBoundary)
         else {
             onLoopsChanged?.invoke(emptySet())
             onSceneChanged?.invoke(null, null)
@@ -886,7 +887,7 @@ class PlaybackEngine {
         onSceneChanged?.invoke(activeSceneId, null)
     }
 
-    private fun applyScene(scene: LiveScene) {
+    private fun applyScene(scene: LiveScene, launchBeat: Double = totalBeats) {
         queuedScene = null
         if (!selectSequence(scene.sequenceId)) {
             onSceneChanged?.invoke(activeSceneId, null)
@@ -905,7 +906,7 @@ class PlaybackEngine {
         for (pad in wanted) {
             pendingLoops.remove(pad)
             if (pad !in activeLoops) {
-                startLoopPad(pad, importedSampleFor(pad), userInitiated = true)
+                startLoopPad(pad, importedSampleFor(pad), userInitiated = true, launchBeat = launchBeat)
                 sceneLoopPads.add(pad)
             }
         }
@@ -945,21 +946,36 @@ class PlaybackEngine {
 
     @Volatile private var followMidiClock = false
     private var midiPulse: MidiClockPulse? = null
+    private var firstLockBeat = Double.POSITIVE_INFINITY
 
     @Synchronized
     fun setMidiClockEnabled(enabled: Boolean) {
         followMidiClock = enabled
         midiPulse = null
+        firstLockBeat = Double.POSITIVE_INFINITY
     }
 
     @Synchronized
-    fun acceptMidiClock(pulse: MidiClockPulse) {
+    override fun acceptMidiTransport(command: MidiEngine.Transport, beat: Double, timestamp: Long) {
+        if (!followMidiClock) return
+        when (command) {
+            MidiEngine.Transport.START -> startMidiTransport(beat, timestamp)
+            MidiEngine.Transport.CONTINUE -> startMidiTransport(beat, timestamp, restart = false)
+            MidiEngine.Transport.STOP -> setPlaying(false)
+            MidiEngine.Transport.POSITION -> seekMidiClock(beat)
+            MidiEngine.Transport.PLAY -> Unit
+        }
+    }
+
+    @Synchronized
+    override fun acceptMidiClock(pulse: MidiClockPulse) {
         if (followMidiClock) midiPulse = pulse
     }
 
     @Synchronized
     fun seekMidiClock(beat: Double) {
         midiPulse = null
+        firstLockBeat = Double.POSITIVE_INFINITY
         alignTransport(beat)
     }
 
@@ -967,6 +983,9 @@ class PlaybackEngine {
     fun startMidiTransport(beat: Double, timestamp: Long, restart: Boolean = true) {
         val tempo = midiPulse?.takeIf { it.isFresh(timestamp) }?.bpm ?: bpm
         alignTransport(beat, start = true, restart = restart)
+        // Sound the attack immediately. After two measured intervals we can
+        // align the rest of the phrase without jumping over that attack.
+        firstLockBeat = beat + 2.0 / 24
         midiPulse = MidiClockPulse(tempo, timestamp, beat)
         setPlaying(true)
     }
@@ -1000,8 +1019,7 @@ class PlaybackEngine {
         onTransportPositionChanged?.invoke(rawBarNow(), (totalBeats % 4).toInt() + 1, ((totalBeats % 4) / 4).toFloat())
     }
 
-    private fun nextTransportBeat(frames: Int, now: Long, presentationNanos: Long): Double {
-        val pulse = midiPulse?.takeIf { it.isFresh(now) }
+    private fun nextTransportBeat(frames: Int, pulse: MidiClockPulse?, presentationNanos: Long, acquiring: Boolean): Double {
         val advance = frames.toDouble() / SampleBank.SAMPLE_RATE * ((pulse?.bpm ?: bpm) / 60.0)
         val beat = pulse?.beat ?: return totalBeats + advance
         val target = beat + (presentationNanos - pulse.timestampNanos) * pulse.bpm / 60e9
@@ -1010,6 +1028,8 @@ class PlaybackEngine {
             alignTransport(target)
             return totalBeats + advance
         }
+        // Catch up once on initial lock. Never rewind across a fired step.
+        if (acquiring && target >= totalBeats) return target + advance
         return totalBeats + advance + (error * 0.18).coerceIn(-advance * 0.35, advance * 0.35)
     }
 
@@ -1038,9 +1058,9 @@ class PlaybackEngine {
 
     /** Keep a sounding loop at the same musical offset from its launch, including
      * loops whose recorded phrase spans a fractional number of bars. */
-    private fun transportAlignedPos(renderedSize: Int, launchBeat: Double): Int {
+    private fun transportAlignedPos(renderedSize: Int, launchBeat: Double, atBeat: Double = totalBeats): Int {
         if (renderedSize <= 0) return 0
-        val elapsedFrames = (totalBeats - launchBeat) * SampleBank.SAMPLE_RATE * 60.0 / bpm
+        val elapsedFrames = (atBeat - launchBeat) * SampleBank.SAMPLE_RATE * 60.0 / bpm
         return elapsedFrames.mod(renderedSize.toDouble()).toInt().coerceIn(0, renderedSize - 1)
     }
 
@@ -1312,6 +1332,7 @@ class PlaybackEngine {
     fun setPlaying(playing: Boolean) {
         isPlaying = playing
         if (!playing) {
+            firstLockBeat = Double.POSITIVE_INFINITY
             lastStep = -1
             // A hit still waiting out its offset/roll delay dies on
             // pause — it must not fire late on resume.
@@ -1354,6 +1375,7 @@ class PlaybackEngine {
         masterFilterYL = 0f
         masterFilterYR = 0f
         isPlaying = false
+        firstLockBeat = Double.POSITIVE_INFINITY
         lastStep = -1
         totalBeats = 0.0
         sequenceStartBar = 0
@@ -1436,7 +1458,9 @@ class PlaybackEngine {
         }
     }
 
-    private fun startLoopPad(pad: Int, imported: Pcm?, userInitiated: Boolean = false) {
+    private fun startLoopPad(
+        pad: Int, imported: Pcm?, userInitiated: Boolean = false, launchBeat: Double = totalBeats,
+    ) {
         activeLoops.add(pad)
         // SONG recording: a loop the player starts becomes a clip
         // from this bar until the player stops it. Song-driven
@@ -1449,7 +1473,7 @@ class PlaybackEngine {
         // Loop pads with imported samples are voiced by the mixer;
         // synth loop pads use their 16-step pattern there. Imported
         // loops play as a whole buffer, looped by the voice below.
-        if (imported != null) pending.add(Voice(imported, 0, 1f, pad, transportLocked = true, launchBeat = totalBeats))
+        if (imported != null) pending.add(Voice(imported, 0, 1f, pad, transportLocked = true, launchBeat = launchBeat))
         onLoopsChanged?.invoke(activeLoops.toSet())
     }
 
@@ -1592,13 +1616,19 @@ class PlaybackEngine {
         // imported loops kept looping out of phase with the bar.
         if (isPlaying) {
             val previousBar = rawBarNow()
-            totalBeats = nextTransportBeat(blockFrames, now, presentationNanos)
-            if (rawBarNow() != previousBar && midiPulse?.let { it.beat != null && it.isFresh(now) } == true) {
+            val pulse = midiPulse?.takeIf { it.isFresh(now) }
+            val acquiring = pulse?.beat != null && pulse.beat + 1e-9 >= firstLockBeat
+            if (acquiring) firstLockBeat = Double.POSITIVE_INFINITY
+            totalBeats = nextTransportBeat(blockFrames, pulse, presentationNanos, acquiring)
+            if (pulse?.beat != null && (acquiring || rawBarNow() != previousBar)) {
+                // Voices are about to render the first frame of this block.
+                // totalBeats already points to its end.
+                val outputBeat = pulse.beat + (presentationNanos - pulse.timestampNanos) * pulse.bpm / 60e9
                 for (voice in voices) {
                     if (!voice.transportLocked) continue
                     val pad = importedPads[voice.sourcePad] ?: continue
                     if (!pad.assignment.snapToTempo || pad.info.originalBpm == null) continue
-                    val target = transportAlignedPos(voice.sample.size, voice.launchBeat)
+                    val target = transportAlignedPos(voice.sample.size, voice.launchBeat, outputBeat)
                     val distance = kotlin.math.abs(target - voice.pos)
                     if (minOf(distance, voice.sample.size - distance) > blockFrames) {
                         voice.pos = target
@@ -1612,12 +1642,13 @@ class PlaybackEngine {
             val project = nextProject
             if (project != null && totalBeats + 1e-9 >= projectBoundary) switchProject(project)
             val scene = queuedScene
-            if (scene != null && totalBeats + 1e-9 >= sceneBoundary) applyScene(scene)
+            if (scene != null && totalBeats + 1e-9 >= sceneBoundary) applyScene(scene, sceneBoundary)
             // Fire any armed loops whose boundary this block crossed.
             val due = pendingLoops.filter { it.value <= totalBeats + 1e-9 }.keys.toList()
             for (pad in due) {
-                pendingLoops.remove(pad)
-                startLoopPad(pad, importedSampleFor(pad), userInitiated = true)
+                // Keep the musical boundary even when it fell inside a mixer block.
+                val launchBeat = pendingLoops.remove(pad) ?: continue
+                startLoopPad(pad, importedSampleFor(pad), userInitiated = true, launchBeat = launchBeat)
             }
             val sequence = sequenceStore.selected()
             val sequencePosition = (totalBeats * 4).toInt() - sequenceStartBar * 16

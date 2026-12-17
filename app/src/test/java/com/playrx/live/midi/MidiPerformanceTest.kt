@@ -80,6 +80,29 @@ class MidiPerformanceTest {
         }
     }
 
+    @Test fun quickRestartDoesNotCountSilentTimeAsPartOfTheNewTempo() {
+        val clock = MidiBeatClock()
+        var now = 1_000_000_000L
+        clock.start()
+        repeat(96) { clock.tick(now); now += 25_000_000L }
+        clock.stop()
+        now += 140_000_000L // Shorter than the ordinary gap timeout.
+        clock.start()
+        val pulse = (0..2).map { clock.tick(now + it * 20_000_000L) }.last()!!
+        assertEquals(125f, pulse.bpm, 0.01f)
+        assertEquals(2 / 24.0, pulse.beat!!, 1e-10)
+    }
+
+    @Test fun continuousIdleClockStillProvidesTempoOnFirstDownbeat() {
+        val clock = MidiBeatClock()
+        var now = 1_000_000_000L
+        repeat(96) { clock.tick(now); now += 20_000_000L }
+        clock.start()
+        val pulse = clock.tick(now)!!
+        assertEquals(125f, pulse.bpm, 0.01f)
+        assertEquals(0.0, pulse.beat!!, 1e-10)
+    }
+
     @Test fun fastSteadyTemposResistRandomJitterAndBatchedDelivery() {
         for (tempo in listOf(90, 130, 160, 200, 240)) {
             val clock = MidiBeatClock()

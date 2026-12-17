@@ -51,14 +51,24 @@ internal class MidiBeatClock {
     private var count = 0
     private var running = false
     private var positionKnown = false
+    private var stoppedWithoutTicks = false
 
     fun start() {
         position(0)
+        resume()
+    }
+
+    fun resume() {
+        // A style-only source can stop and restart inside the normal gap
+        // timeout. Keep the fit only if clocks continued while stopped.
+        if (stoppedWithoutTicks) count = 0
         running = true
     }
 
-    fun resume() { running = true }
-    fun stop() { running = false }
+    fun stop() {
+        running = false
+        stoppedWithoutTicks = true
+    }
 
     fun position(sixteenths: Int) {
         songTicks = sixteenths.toLong() * 6
@@ -104,7 +114,7 @@ internal class MidiBeatClock {
 
     fun tick(timestamp: Long): MidiClockPulse? {
         val position = beat.takeIf { running && positionKnown }
-        if (running) songTicks++
+        if (running) songTicks++ else stoppedWithoutTicks = false
         if (count > 0) {
             val gap = timestamp - times[(next + times.size - 1) % times.size]
             if (gap < 0 || gap > 250_000_000L) count = 0

@@ -555,7 +555,6 @@ class MainActivity : ComponentActivity() {
 
     private fun receiveMidiPulse(pulse: MidiClockPulse) {
         if (!midiClockEnabled || !pulse.isFresh(System.nanoTime())) return
-        engine.acceptMidiClock(pulse)
         clockHasPosition = pulse.beat != null
         val previous = clockTempo
         if (previous == null || abs(previous - pulse.bpm) > 0.7f) {
@@ -580,28 +579,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun receiveMidiTransport(command: MidiEngine.Transport, beat: Double, timestamp: Long) {
-        if (command == MidiEngine.Transport.PLAY) {
-            if (!midiClockEnabled) {
+    private fun receiveMidiTransport(command: MidiEngine.Transport) {
+        if (!midiClockEnabled) {
+            if (command == MidiEngine.Transport.PLAY) {
                 engine.setPlaying(true)
                 isPlaying = true
             }
             return
         }
-        if (!midiClockEnabled) return
-        when (command) {
-            MidiEngine.Transport.START, MidiEngine.Transport.CONTINUE -> {
-                engine.startMidiTransport(beat, timestamp, restart = command == MidiEngine.Transport.START)
-                lastTempoRequest = 0L
-                isPlaying = true
-            }
-            MidiEngine.Transport.STOP -> {
-                engine.setPlaying(false)
-                isPlaying = false
-            }
-            MidiEngine.Transport.POSITION -> engine.seekMidiClock(beat)
-            MidiEngine.Transport.PLAY -> Unit
+        if (command == MidiEngine.Transport.START || command == MidiEngine.Transport.CONTINUE) {
+            lastTempoRequest = 0L
         }
+        isPlaying = engine.isPlaying
     }
 
     private fun resetTransportUi() {
@@ -1557,7 +1546,7 @@ class MainActivity : ComponentActivity() {
         }
         engine.start()
 
-        midiEngine = MidiEngine(this)
+        midiEngine = MidiEngine(this, engine)
         midiEngine.setChordSplit(chordSplit)
         midiEngine.onChordChanged = { chord ->
             chordText = chord?.name ?: "No chord"

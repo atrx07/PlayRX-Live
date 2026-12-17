@@ -9,11 +9,18 @@ import android.media.midi.MidiReceiver
 import android.os.Handler
 import android.os.Looper
 
-class MidiEngine(context: Context) {
+class MidiEngine(context: Context, private val timing: TimingTarget) {
+    // Called on the MIDI receiver thread, in wire order. Only UI notifications
+    // go through the main looper, which can be busy drawing the project.
+    interface TimingTarget {
+        fun acceptMidiClock(pulse: MidiClockPulse)
+        fun acceptMidiTransport(command: Transport, beat: Double, timestamp: Long)
+    }
+
     enum class Transport { PLAY, START, CONTINUE, STOP, POSITION }
 
     var onChordChanged: ((ChordDetector.Chord?) -> Unit)? = null
-    var onTransport: ((Transport, Double, Long) -> Unit)? = null
+    var onTransport: ((Transport) -> Unit)? = null
     var onClockPulse: ((MidiClockPulse) -> Unit)? = null
     var onDeviceStatus: ((String) -> Unit)? = null
 
@@ -28,7 +35,12 @@ class MidiEngine(context: Context) {
     private var clock = MidiBeatClock()
     private val stream = MidiStream { status, first, second, timestamp ->
         when (status) {
-            0xf8 -> clock.tick(timestamp)?.let { pulse -> deliver { onClockPulse?.invoke(pulse) } }
+            0xf8 -> clock.tick(timestamp)?.let { pulse ->
+                if (pulse.isFresh(System.nanoTime())) {
+                    timing.acceptMidiClock(pulse)
+                    deliver { onClockPulse?.invoke(pulse) }
+                }
+            }
             0xfa -> {
                 clock.start()
                 transport(Transport.START, timestamp)
@@ -129,8 +141,8 @@ class MidiEngine(context: Context) {
     }
 
     private fun transport(command: Transport, timestamp: Long) {
-        val beat = clock.beat
-        deliver { onTransport?.invoke(command, beat, timestamp) }
+        timing.acceptMidiTransport(command, clock.beat, timestamp)
+        deliver { onTransport?.invoke(command) }
     }
 
     private fun deliver(action: () -> Unit) {
