@@ -652,14 +652,28 @@ class PlaybackEngine {
         data.activeSequenceId?.let(sequences::select)
         val song = SongTimeline.fromJson(data.songJson) ?: return null
         val key = data.projectKeyMidi.mod(12)
-        val pads = buildMap {
-            for (obj in ProjectFile.splitAssignmentObjects(data.assignmentsJson)) {
-                val (pad, sampleId, assignment) = ProjectFile.padAssignmentFromJson(obj) ?: continue
-                if (pad !in 0 until SampleBank.PAD_COUNT) continue
-                val (raw, info) = decodeSample(sampleId) ?: continue
-                val target = info.copy(category = SampleStore.categoryForColumn(SampleBank.columnOf(pad)))
-                put(pad, ImportedPad(raw, assignment, target, SampleEngine.renderPadSample(raw, assignment, target, tempo, key)))
+        // Pads can share an immutable source. Only share a rendered buffer
+        // when the source, lane category and all playback edits match.
+        val sources = mutableMapOf<String, Pair<Pcm, SampleInfo>>()
+        val existing = synchronized(this) {
+            if (tempo == bpm && key == projectKeyMidi) importedPads else emptyMap()
+        }
+        val pads = mutableMapOf<Int, ImportedPad>()
+        for (obj in ProjectFile.splitAssignmentObjects(data.assignmentsJson)) {
+            if (Thread.currentThread().isInterrupted) return null
+            val (pad, sampleId, assignment) = ProjectFile.padAssignmentFromJson(obj) ?: return null
+            if (pad !in 0 until SampleBank.PAD_COUNT) continue
+            val (raw, info) = sources[sampleId] ?: decodeSample(sampleId)?.also { sources[sampleId] = it } ?: continue
+            val target = info.copy(category = SampleStore.categoryForColumn(SampleBank.columnOf(pad)))
+            val previous = existing[pad]
+            val rendered = when {
+                previous != null && previous.raw === raw && previous.info == target &&
+                    previous.assignment == assignment -> previous.rendered
+                else -> pads.values.firstOrNull {
+                    it.raw === raw && it.info == target && it.assignment.copy(pad = pad) == assignment
+                }?.rendered ?: SampleEngine.renderPadSample(raw, assignment, target, tempo, key)
             }
+            pads[pad] = ImportedPad(raw, assignment, target, rendered)
         }
         val voicing = if (data.followLiveChords) {
             LiveHarmony.voicing(lastChord ?: ChordDetector.Chord(key, key, ""))
@@ -766,6 +780,10 @@ class PlaybackEngine {
         }
         onLoopsChanged?.invoke(activeLoops.toSet())
     }
+
+    internal fun loadedSource(info: SampleInfo): Pcm? = importedPads.values.firstOrNull {
+        it.info.id == info.id && it.info.fileName == info.fileName
+    }?.raw
 
     fun importedSampleName(pad: Int): String? = importedPads[pad]?.info?.name
     fun importedSampleInfo(pad: Int): SampleInfo? = importedPads[pad]?.info

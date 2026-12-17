@@ -166,7 +166,8 @@ class MainActivity : ComponentActivity() {
     private var tempoRequest: java.util.concurrent.Future<*>? = null
     private var projectRequest = 0
     private var queuedProjectName by mutableStateOf<String?>(null)
-    private var loadingDemo by mutableStateOf(false)
+    private var openingProject by mutableStateOf<String?>(null)
+    private var projectTask: java.util.concurrent.Future<*>? = null
     private var preparingProject by mutableStateOf(false)
     private val tempoWorker = Executors.newSingleThreadExecutor()
     private val clockExpired = Runnable {
@@ -347,25 +348,65 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun loadProject(name: String) {
-        clearProjectQueue()
-        tempoRequest?.cancel(false)
-        val data = runCatching {
-            val json = ProjectStore.load(this, name) ?: return@runCatching null
-            val project = ProjectFile.fromJson(json) ?: return@runCatching null
-            val samples = sampleList.associateBy { it.id }
-            val loaded = engine.loadProject(project) resolve@{ sampleId ->
-                val info = samples[sampleId] ?: return@resolve null
-                SampleStore.decodeStored(this, info)?.let { it.pcm to info }
-            }
-            project.takeIf { loaded }
-        }.getOrNull()
-        if (data == null) {
-            projectMessage = "Could not open $name"
-            return
-        }
+    private fun loadProject(name: String) = prepareSavedProject(name, cue = false)
 
-        applyProjectUi(data, name, keepPlaying = false)
+    private fun queueProject(name: String) {
+        if (!isPlaying || engine.isRecording || engine.recordMode == RecordMode.SONG || preparingProject) return
+        prepareSavedProject(name, cue = true)
+    }
+
+    private fun prepareSavedProject(name: String, cue: Boolean) {
+        clearProjectQueue()
+        val request = projectRequest
+        val samples = sampleList.associateBy { it.id }
+        val externalTempo = clockTempo
+        if (cue) {
+            preparingProject = true
+            projectMessage = "Preparing $name…"
+        } else {
+            openingProject = name
+            projectMessage = null
+        }
+        projectTask = libraryWorker.submit {
+            var failure = "Could not open $name. Check the project and its audio files."
+            val prepared = try {
+                val json = checkNotNull(ProjectStore.load(this, name))
+                val data = checkNotNull(ProjectFile.fromJson(json)).copy(name = name)
+                engine.prepareProject(data, externalTempo ?: data.bpm) resolve@{ id ->
+                    val info = samples[id] ?: return@resolve null
+                    if (!SampleStore.sampleFile(this, info).isFile) return@resolve null
+                    val pcm = engine.loadedSource(info) ?: checkNotNull(SampleStore.decodeStored(this, info)).pcm
+                    pcm to info
+                }
+            } catch (error: Exception) {
+                android.util.Log.e("PlayRX", "Could not prepare saved project", error)
+                null
+            } catch (error: OutOfMemoryError) {
+                failure = "Not enough memory to open $name. Restart PlayRX and try again."
+                android.util.Log.e("PlayRX", "Insufficient memory to prepare saved project", error)
+                null
+            }
+            mainHandler.post {
+                if (isDestroyed || request != projectRequest) return@post
+                projectTask = null
+                openingProject = null
+                preparingProject = false
+                if (prepared == null) {
+                    projectMessage = failure
+                    if (!showProjects) Toast.makeText(this, failure, Toast.LENGTH_LONG).show()
+                } else if (!cue) {
+                    tempoRequest?.cancel(false)
+                    engine.loadPreparedProject(prepared)
+                    applyProjectUi(prepared.data, name, keepPlaying = false)
+                } else if (engine.queueProject(prepared)) {
+                    queuedProjectName = name
+                    projectMessage = "Queued $name for the next bar"
+                    showProjects = false
+                } else {
+                    projectMessage = "Could not queue $name"
+                }
+            }
+        }
     }
 
     private fun applyProjectUi(data: ProjectData, name: String, keepPlaying: Boolean) {
@@ -412,38 +453,10 @@ class MainActivity : ComponentActivity() {
         showProjects = false
     }
 
-    private fun queueProject(name: String) {
-        if (!isPlaying || engine.isRecording || engine.recordMode == RecordMode.SONG || preparingProject) return
-        clearProjectQueue()
-        val request = projectRequest
-        val samples = sampleList.associateBy { it.id }
-        val externalTempo = clockTempo
-        preparingProject = true
-        projectMessage = "Preparing $name…"
-        Thread({
-            val prepared = runCatching {
-                val data = ProjectStore.load(this, name)?.let(ProjectFile::fromJson) ?: return@runCatching null
-                engine.prepareProject(data.copy(name = name), externalTempo ?: data.bpm) resolve@{ id ->
-                    val info = samples[id] ?: return@resolve null
-                    SampleStore.decodeStored(this, info)?.let { it.pcm to info }
-                }
-            }.getOrNull()
-            mainHandler.post {
-                if (isDestroyed || request != projectRequest) return@post
-                preparingProject = false
-                if (prepared == null || !engine.queueProject(prepared)) {
-                    projectMessage = "Could not queue $name"
-                } else {
-                    queuedProjectName = name
-                    projectMessage = "Queued $name for the next bar"
-                    showProjects = false
-                }
-            }
-        }, "playrx-project-prepare").start()
-    }
-
     private fun clearProjectQueue() {
-        loadingDemo = false
+        projectTask?.cancel(true)
+        projectTask = null
+        openingProject = null
         projectRequest++
         preparingProject = false
         queuedProjectName = null
@@ -468,13 +481,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openDemo() {
-        if (loadingDemo || sampleAssignInProgress || sampleImportInProgress || engine.isRecording) return
+        if (openingProject != null || sampleAssignInProgress || sampleImportInProgress || engine.isRecording) return
         clearProjectQueue()
         val request = projectRequest
         val data = NightDriveDemo.project()
         val tempo = clockTempo ?: data.bpm
-        loadingDemo = true
-        Thread({
+        openingProject = data.name
+        projectTask = libraryWorker.submit {
             val result = runCatching {
                 val samples = SampleStore.installNightDrive(this)
                 val prepared = checkNotNull(engine.prepareProject(data, tempo) { id ->
@@ -485,7 +498,8 @@ class MainActivity : ComponentActivity() {
             }.getOrNull()
             mainHandler.post {
                 if (isDestroyed || request != projectRequest) return@post
-                loadingDemo = false
+                projectTask = null
+                openingProject = null
                 val name = result?.let { ProjectStore.save(this, data.name) { data.copy(name = it) } }
                 if (result == null || name == null) {
                     Toast.makeText(this, "Could not open Night Drive", Toast.LENGTH_LONG).show()
@@ -504,7 +518,7 @@ class MainActivity : ComponentActivity() {
                 launchScene("groove")
                 refreshProjectLists()
             }
-        }, "playrx-demo").start()
+        }
     }
 
     private fun toggleScenes() {
@@ -779,7 +793,7 @@ class MainActivity : ComponentActivity() {
             queuedSceneId = queuedSceneId,
             queuedProjectName = queuedProjectName,
             preparingProject = preparingProject,
-            loadingDemo = loadingDemo,
+            openingProject = openingProject,
             followLiveChords = followLiveChords,
             midiClockEnabled = midiClockEnabled,
             clockTempo = clockTempo,
@@ -913,7 +927,7 @@ class MainActivity : ComponentActivity() {
             ))
         },
         onOpenDemo = ::openDemo,
-        onCancelDemo = ::clearProjectQueue,
+        onCancelProjectOpen = ::clearProjectQueue,
         onQueueProject = ::queueProject,
         onCancelQueuedProject = ::clearProjectQueue,
         onScenesToggle = ::toggleScenes,

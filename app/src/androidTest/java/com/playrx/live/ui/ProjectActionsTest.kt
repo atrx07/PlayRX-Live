@@ -30,6 +30,7 @@ class ProjectActionsTest {
         ui.onNodeWithText("Saved $name").assertIsDisplayed()
         ui.onNodeWithText("New project").performClick()
         ui.onNode(hasText("Arranger Starter") and hasAnyAncestor(isDialog())).performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Verse").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Verse").assertIsDisplayed()
         ui.onNodeWithText("Chorus").assertIsDisplayed()
     }
@@ -45,6 +46,7 @@ class ProjectActionsTest {
         ui.onNodeWithText("Blank project").performClick()
         ui.onNode(hasSetTextAction()).performTextInput(title)
         ui.onNodeWithText("Create").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Menu").fetchSemanticsNodes().isNotEmpty() }
         library()
         ui.onNodeWithContentDescription("Actions for $title").performClick()
         ui.onNodeWithText("Save a copy").performClick()
@@ -68,7 +70,7 @@ class ProjectActionsTest {
         if (ui.onAllNodesWithText("Discard and load").fetchSemanticsNodes().isNotEmpty()) {
             ui.onNodeWithText("Discard and load").performClick()
         }
-        ui.onNodeWithText("Recent projects").assertDoesNotExist()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Recent projects").fetchSemanticsNodes().isEmpty() }
     }
 
     @Test fun liveSetTapQueuesSavedProject() {

@@ -149,6 +149,7 @@ object ProjectFile {
     }
 
     fun fromJson(json: String): ProjectData? {
+        if (json.lastOrNull { !it.isWhitespace() } != '}') return null
         val name = stringField(json, "name") ?: return null
         fun floatField(field: String, default: Float): Float =
             Regex("\"$field\":([0-9.\\-]+)").find(json)?.groupValues?.get(1)?.toFloatOrNull() ?: default

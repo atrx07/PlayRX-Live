@@ -478,7 +478,10 @@ object SampleEngine {
                     channel[channel.lastIndex - i] *= f
                 }
             }
-            val filtered = lowPass(channel, assignment.filterCutoffHz, outRate)
+            // The slice is already private to this render. Bypassing the
+            // filter needs no second full-length copy of each channel.
+            val cutoff = assignment.filterCutoffHz
+            val filtered = if (cutoff >= 20000f || cutoff <= 0f) channel else lowPass(channel, cutoff, outRate)
             if (assignment.gain != 1f) {
                 for (i in filtered.indices) filtered[i] *= assignment.gain
             }

@@ -97,10 +97,10 @@ fun PlayRxScreen(
     ) {
         Surface(color = DarkBg, modifier = Modifier.fillMaxSize()) {
             PerformanceConsole(state, actions, isLandscape)
-            if (state.loadingDemo) AlertDialog(
-                onDismissRequest = actions.onCancelDemo,
-                title = { Text("Opening Night Drive…") },
-                confirmButton = { TextButton(onClick = actions.onCancelDemo) { Text("Cancel") } },
+            if (state.openingProject != null) AlertDialog(
+                onDismissRequest = actions.onCancelProjectOpen,
+                title = { Text("Opening ${state.openingProject}…") },
+                confirmButton = { TextButton(onClick = actions.onCancelProjectOpen) { Text("Cancel") } },
             )
         }
     }

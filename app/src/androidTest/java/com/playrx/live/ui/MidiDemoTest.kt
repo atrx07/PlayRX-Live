@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.playrx.live.MainActivity
@@ -41,6 +42,23 @@ class MidiDemoTest {
             assertEquals(pad == 4 || pad == 5, engine.importedAssignment(pad)!!.followChordRoot)
         }
         ui.onNodeWithText("Break").performClick()
+    }
+
+    @Test fun reopenSavedDemoFromRecentProjectsAfterRestart() {
+        val demo = NightDriveDemo.project()
+        SampleStore.installNightDrive(ui.activity)
+        val name = checkNotNull(ProjectStore.save(ui.activity, demo.name) { demo.copy(name = it) })
+        ui.activityRule.scenario.recreate()
+        repeat(2) {
+            ui.onNodeWithText("Menu").performClick()
+            ui.onNodeWithText("Projects").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(name).performClick()
+            ui.waitUntil(15000) { ui.onAllNodesWithText("Groove").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(setOf(0, 4, 5, 8, 16), engine.importedPadIds())
+            ui.onNodeWithText("Groove").performClick()
+            ui.waitUntil(5000) { engine.activeLoopPads() == setOf(8, 4, 5) }
+        }
     }
 
     @Test fun incomingMidiRetunesSoundingMelodyAssignedToKick() {

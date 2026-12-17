@@ -28,6 +28,29 @@ class ProjectExportTest {
     )
 
     @Test
+    fun reopeningSharedSamplesKeepsIndependentEditsAndReusesMatchingAudio() {
+        val engine = PlaybackEngine()
+        val raw = Pcm(FloatArray(44100) { 0.5f })
+        val info = SampleInfo("phrase", "Phrase", "phrase.wav", 44100, 1, raw.size, 120f, 0, SampleCategory.MELODY)
+        val assignments = listOf(4, 12, 20).joinToString(prefix = "[", postfix = "]") { pad ->
+            val assignment = PadSample(pad, info.id, gain = if (pad == 20) 0.5f else 1f)
+            ProjectFile.padAssignmentToJson(pad, info.id, assignment)
+        }
+        val saved = project("Saved set").copy(assignmentsJson = assignments)
+        var decodes = 0
+        val first = checkNotNull(engine.prepareProject(saved) { decodes++; raw to info })
+        assertEquals(1, decodes)
+        assertTrue(first.pads.getValue(4).rendered === first.pads.getValue(12).rendered)
+        assertEquals(0.25f, first.pads.getValue(20).rendered.left[0], 0f)
+        assertEquals(0.5f, raw.left[0], 0f)
+        engine.loadPreparedProject(first)
+        val next = checkNotNull(engine.prepareProject(saved) { checkNotNull(engine.loadedSource(info)) to info })
+        assertTrue(first.pads.getValue(4).rendered === next.pads.getValue(4).rendered)
+        val faster = checkNotNull(engine.prepareProject(saved, 150f) { raw to info })
+        assertTrue(faster.pads.getValue(4).rendered.size < first.pads.getValue(4).rendered.size)
+    }
+
+    @Test
     fun projectSaveReusesFreeNumbersWithoutReplacingExistingSets() {
         val dir = files.newFolder()
         assertEquals("Project 1", ProjectStore.save(dir, "", ::project))

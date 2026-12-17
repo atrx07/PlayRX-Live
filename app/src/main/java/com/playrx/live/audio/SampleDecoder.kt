@@ -5,7 +5,6 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
@@ -49,12 +48,16 @@ object SampleDecoder {
             try {
                 codec.configure(format, null, null, 0)
                 codec.start()
-                val pcmShorts = mutableListOf<Short>()
+                // Keep codec output in primitive chunks. Boxing every sample
+                // can exhaust the heap while the previous set is still playing.
+                val chunks = mutableListOf<ShortArray>()
+                var sampleCount = 0
                 var inputDone = false
                 var outputDone = false
                 val deadline = System.currentTimeMillis() + 30_000
                 val info = MediaCodec.BufferInfo()
                 while (!outputDone && System.currentTimeMillis() < deadline) {
+                    if (Thread.currentThread().isInterrupted) return null
                     if (!inputDone) {
                         val inIndex = codec.dequeueInputBuffer(10_000)
                         if (inIndex >= 0) {
@@ -80,7 +83,9 @@ object SampleDecoder {
                                 outBuf.position(info.offset)
                                 outBuf.limit(info.offset + info.size)
                                 outBuf.asShortBuffer().get(shorts)
-                                pcmShorts.addAll(shorts.toList())
+                                if (shorts.size > Int.MAX_VALUE - sampleCount) return null
+                                chunks.add(shorts)
+                                sampleCount += shorts.size
                             }
                             codec.releaseOutputBuffer(outIndex, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -94,13 +99,24 @@ object SampleDecoder {
                         }
                         outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> { /* loop */ }
                     }
-                    if (inputDone && pcmShorts.isNotEmpty() && outputDone) break
                 }
-                if (!outputDone || pcmShorts.isEmpty() || channels <= 0) return null
-                val pcm = decodePcm(pcmShorts.size / channels, channels) { frame, channel ->
-                    pcmShorts[frame * channels + channel] / 32768f
+                if (!outputDone || channels <= 0 || sampleCount < channels) return null
+                val frames = sampleCount / channels
+                val left = FloatArray(frames)
+                val right = if (channels > 1) FloatArray(frames) else null
+                var index = 0
+                for (chunk in chunks) {
+                    for (value in chunk) {
+                        val frame = index / channels
+                        if (frame == frames) break
+                        when (index % channels) {
+                            0 -> left[frame] = value / 32768f
+                            1 -> right!![frame] = value / 32768f
+                        }
+                        index++
+                    }
                 }
-                return SampleEngine.WavData(sampleRate, channels, pcm)
+                return SampleEngine.WavData(sampleRate, channels, Pcm(left, right))
             } finally {
                 runCatching { codec.stop() }
                 runCatching { codec.release() }
