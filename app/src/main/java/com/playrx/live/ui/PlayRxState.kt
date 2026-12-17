@@ -1,8 +1,10 @@
 package com.playrx.live.ui
 
 import com.playrx.live.audio.LiveScene
+import com.playrx.live.audio.PadNames
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
+import com.playrx.live.audio.PlaybackMeters
 import com.playrx.live.audio.SampleBank
 import com.playrx.live.audio.SampleInfo
 
@@ -109,6 +111,9 @@ data class PlayRxState(
     val gatePads: Set<Int> = emptySet(),
     val padPlayModes: Map<Int, PlayMode> = emptyMap(),
     val heldGatePads: Set<Int> = emptySet(),
+    val readMeters: ((PlaybackMeters) -> Boolean)? = null,
+    val meterRevision: Int = 0,
+    val padNames: PadNames = PadNames(),
     val padSampleNames: Map<Int, String> = emptyMap(),
     // ---- SAMPLES collection (2026-11-08) ----
     val samplesSearch: String = "",
@@ -184,6 +189,7 @@ data class PlayRxState(
 data class PlayRxActions(
     val onPadClick: (Int) -> Unit = {},
     val onDismissStartupCue: () -> Unit = {},
+    val onPadRename: (Int, String) -> Unit = { _, _ -> },
     val onPadSelect: (Int) -> Unit = {},
     val onPlayToggle: () -> Unit = {},
     val onStop: () -> Unit = {},

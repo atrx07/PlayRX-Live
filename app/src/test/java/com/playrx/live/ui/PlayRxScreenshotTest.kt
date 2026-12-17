@@ -3,6 +3,7 @@ package com.playrx.live.ui
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.android.resources.ScreenOrientation
+import com.playrx.live.audio.PadNames
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleCategory
@@ -111,6 +112,8 @@ private fun editState(): PlayRxState {
         midiStatus = "PSR-SX700 connected via USB",
         selectedPanel = "EDIT",
         selectedPadSampleName = "CS-FDB-80-Drum Loop 01.wav",
+        padNames = PadNames().rename(0, "Percussion break"),
+        padPlayModes = mapOf(0 to PlayMode.LOOP),
         samplePlayMode = "LOOP",
         sampleTranspose = 0,
         sampleSnapToTempo = true,
@@ -530,6 +533,7 @@ class LiveWorkspaceScreenshotTest(private val landscape: Boolean) {
     private val liveSet = playingState().copy(
         liveScenes = com.playrx.live.audio.ArrangerStarter.project().liveScenes,
         activeProjectName = "Arranger Starter",
+        padNames = PadNames(colorCodes = false),
         activeSceneId = "verse",
         queuedSceneId = "chorus",
     )

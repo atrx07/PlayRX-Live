@@ -21,11 +21,11 @@ class SongPlacementTest {
         val third = ui.onNodeWithContentDescription("Snare, bar 3")
         first.performScrollTo().performClick()
         first.assertDoesNotExist()
-        ui.onNodeWithText("Kick 1").assertIsDisplayed()
+        ui.onNodeWithText("R1").assertIsDisplayed()
 
         third.performScrollTo().performClick()
         third.assertDoesNotExist()
-        ui.onAllNodesWithText("Kick 1").assertCountEquals(2)
+        ui.onAllNodesWithText("R1").assertCountEquals(2)
 
         ui.onNodeWithText("Undo").performScrollTo().performClick()
         third.assertExists()

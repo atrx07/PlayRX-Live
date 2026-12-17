@@ -20,6 +20,36 @@ import org.junit.Test
 class ProjectActionsTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun renameUnassignedPadSaveReopenAndRestoreDefault() {
+        fun rename(label: String) {
+            ui.onNodeWithContentDescription("Edit").performClick()
+            ui.onNodeWithText("Rename").performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement(label)
+            ui.onNodeWithText("Apply").performClick()
+            ui.onNodeWithText("Close").performClick()
+        }
+        fun library() {
+            ui.onNodeWithText("Menu").performClick()
+            ui.onNodeWithText("Projects").performClick()
+        }
+        ui.onNodeWithText("R1").assertIsDisplayed()
+        rename("Clave")
+        ui.onNodeWithText("Clave").assertIsDisplayed()
+        library()
+        val name = "Percussion ${System.currentTimeMillis()}"
+        ui.onNodeWithText("Save").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput(name)
+        ui.onNodeWithText("Save").performClick()
+        ui.onNodeWithText("Saved $name").assertIsDisplayed()
+        ui.activityRule.scenario.recreate()
+        library()
+        ui.waitUntil(5000) { ui.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(name).performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Clave").fetchSemanticsNodes().isNotEmpty() }
+        rename("")
+        ui.onNodeWithText("R1").assertIsDisplayed()
+    }
+
     @Test fun saveNamedProjectAndOpenArrangerStarter() {
         ui.onNodeWithText("Menu").performClick()
         ui.onNodeWithText("Projects").performClick()

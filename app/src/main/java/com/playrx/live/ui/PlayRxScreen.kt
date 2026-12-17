@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.playrx.live.audio.BeatRepeat
 import com.playrx.live.audio.DelayDivision
 import com.playrx.live.audio.FxMath
+import com.playrx.live.audio.PadNames
 import com.playrx.live.audio.SampleBank
 import com.playrx.live.audio.ScaleKeyboard
 import kotlin.math.ln
@@ -591,17 +592,7 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
     Column(modifier = modifier.background(DarkPanel, RoundedCornerShape(16.dp)).padding(12.dp)) {
         when (state.selectedPanel) {
             "EDIT" -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = actions.onEditToggle,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.editPattern) AccentAmber else DarkTab,
-                            contentColor = if (state.editPattern) Color.Black else TextMain,
-                        ),
-                    ) {
-                        Text(if (state.editPattern) "Audition pads" else "Select pads")
-                    }
-                }
+                PadNameControls(state, actions)
                 // Advanced sample engine (2026-11-01): these controls
                 // only change the sound when a sample is assigned to
                 // the selected pad; with the built-in synth they are
@@ -834,13 +825,49 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
 }
 
 @Composable
+private fun PadNameControls(state: PlayRxState, actions: PlayRxActions) {
+    val pad = state.selectedPad
+    var editing by remember(pad) { mutableStateOf(false) }
+    if (!editing) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ConsoleButton("Rename") { editing = true }
+            ConsoleButton(
+                if (state.editPattern) "Audition pads" else "Select pads",
+                highlighted = state.editPattern,
+                onClick = actions.onEditToggle,
+            )
+        }
+        return
+    }
+    var draft by remember(pad) { mutableStateOf(state.padNames[pad]) }
+    fun save() {
+        actions.onPadRename(pad, draft)
+        editing = false
+    }
+    TextField(
+        value = draft,
+        onValueChange = { if (it.length <= PadNames.MAX_LENGTH) draft = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Pad name") },
+        supportingText = { Text("Clear to restore ${state.padNames.default(pad)}") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { save() }),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ConsoleButton("Apply", highlighted = true, onClick = { save() })
+        TextButton(onClick = { editing = false }) { Text("Cancel") }
+    }
+}
+
+@Composable
 private fun PadEditPanel(state: PlayRxState, actions: PlayRxActions) {
     val pad = state.selectedPad
-    val type = if (SampleBank.isLoopPad(pad)) "Loop" else "One-shot"
+    val type = state.padPlayModes[pad]?.label() ?: if (SampleBank.isLoopPad(pad)) "Loop" else "One-shot"
     val col = columnColor(SampleBank.columnOf(pad))
     Column {
         Text(
-            "${SampleBank.PAD_NAMES[pad]} · $type",
+            "${state.padNames[pad]} · $type",
             style = MaterialTheme.typography.bodySmall, color = TextDim,
         )
         Text("Pad volume: ${(state.padVolumes[pad] * 100).toInt()}%", color = TextMain)
@@ -954,7 +981,7 @@ internal fun ScaleKeyboardView(state: PlayRxState, actions: PlayRxActions, modif
 @Composable
 private fun SequencerRow(state: PlayRxState, actions: PlayRxActions) {
     Text(
-        "Sequencer — ${SampleBank.PAD_NAMES[state.selectedPad]} (tap Edit pattern, pick a drum pad, then toggle steps)",
+        "Sequencer — ${state.padNames[state.selectedPad]} (tap Edit pattern, pick a drum pad, then toggle steps)",
         style = MaterialTheme.typography.bodySmall, color = TextDim,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1087,7 +1114,7 @@ private fun SequenceSteps(state: PlayRxState, actions: PlayRxActions, bar: Int, 
     val visibleSteps = bar * 16 until (bar + 1) * 16
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "Sound: ${SampleBank.PAD_NAMES[state.selectedPad]}" + if (state.sequenceBars > 1) " · Bar ${bar + 1}" else "",
+            "Sound: ${state.padNames[state.selectedPad]}" + if (state.sequenceBars > 1) " · Bar ${bar + 1}" else "",
             style = MaterialTheme.typography.bodySmall, color = TextDim,
             modifier = Modifier.weight(1f),
         )
@@ -1124,7 +1151,7 @@ private fun SequenceSteps(state: PlayRxState, actions: PlayRxActions, bar: Int, 
                     containerColor = if (sel) Color.White else DarkTab,
                     contentColor = if (sel) Color.Black else TextDim,
                 ),
-            ) { Text(SampleBank.PAD_NAMES[pad], fontSize = 10.sp, maxLines = 1, softWrap = false) }
+            ) { Text(state.padNames[pad], fontSize = 10.sp, maxLines = 1, softWrap = false) }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1180,7 +1207,7 @@ private fun StepEditor(state: PlayRxState, actions: PlayRxActions) {
     val dismiss = { actions.onStepSelect(-1) }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("Step ${step + 1} · ${SampleBank.PAD_NAMES[state.selectedPad]}") },
+        title = { Text("Step ${step + 1} · ${state.padNames[state.selectedPad]}") },
         confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1273,7 +1300,7 @@ internal fun SongView(state: PlayRxState, actions: PlayRxActions) {
         }
         state.songExportMessage?.let { Text(it, color = TextDim, style = MaterialTheme.typography.bodySmall) }
         Text(
-            "Tap an empty cell to place ${SampleBank.PAD_NAMES[state.selectedPad]} as a 1-bar clip. " +
+            "Tap an empty cell to place ${state.padNames[state.selectedPad]} as a 1-bar clip. " +
                 "Tap a clip to edit it. Clips play when the transport runs in SONG.",
             style = MaterialTheme.typography.bodySmall, color = TextDim,
         )
@@ -1316,7 +1343,7 @@ internal fun SongView(state: PlayRxState, actions: PlayRxActions) {
                                 ),
                                 modifier = Modifier.width(cellWidth * clip.lengthBars).height(36.dp),
                             ) {
-                                Text(SampleBank.PAD_NAMES[clip.pad], fontSize = 9.sp, maxLines = 1, softWrap = false)
+                                Text(state.padNames[clip.pad], fontSize = 9.sp, maxLines = 1, softWrap = false)
                             }
                             bar += clip.lengthBars
                         } else {
@@ -1341,7 +1368,7 @@ internal fun SongView(state: PlayRxState, actions: PlayRxActions) {
         val clip = state.songClips.firstOrNull { it.id == state.selectedClipId }
         if (clip != null) {
             Text(
-                "Clip: ${SampleBank.PAD_NAMES[clip.pad]} — ${SampleBank.COLUMN_NAMES[clip.track]}, " +
+                "Clip: ${state.padNames[clip.pad]} — ${SampleBank.COLUMN_NAMES[clip.track]}, " +
                     "bar ${clip.startBar}, ${clip.lengthBars} bar(s)",
                 color = TextMain,
             )

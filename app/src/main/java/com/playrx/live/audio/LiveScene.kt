@@ -49,6 +49,7 @@ internal object ArrangerStarter {
             .hits(12, listOf(0, 4, 8, 12), velocity = 0.7f, duration = 0.85f)
 
         return ProjectData(
+            padNames = PadNames(colorCodes = false),
             name = name,
             bpm = 108f,
             projectKeyMidi = 0,

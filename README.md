@@ -15,6 +15,12 @@ PlayRX Live is built to work **in parallel with a Yamaha PSR-SX arranger keyboar
 
 Use **Menu → Scenes** to capture a sequence and the currently playing loops as a named scene. SEQ patterns can hold up to eight bars. **Cue** beside a saved project loads its samples before switching at the next bar, and the master recording carries across the switch. Imported audio retains stereo and can optionally follow the project key.
 
+## Read the pads and counters
+
+Blank projects label each column by color, then number its rows from 1 to 6. The columns are R (red), O (orange), Y (yellow), G (green), C (cyan), P (pink), V (violet) and B (blue). Tap the pencil, select a pad and choose **Rename**. Apply an empty name to restore its default. Saving the project keeps these labels, including on pads with no imported sample. Existing projects and the two starter sets retain their instrument names.
+
+A playing pad's ring follows its own sample, including its trim and time stretch. The number counts beats within that sample. **LOOP** tracks the longest active loop, **SEQ** follows the selected pattern, **DRUM** counts the four beats of the bar and **SONG** counts bars through the arrangement. Without an active loop, **LOOP** follows the bar.
+
 ## Decisions (locked 2026-10-31)
 
 - **License:** MIT — chosen for maximum open-source contribution. Anyone can use, fork, and contribute, including commercially, as long as the license notice stays.

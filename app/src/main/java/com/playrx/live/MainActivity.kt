@@ -23,6 +23,7 @@ import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.PlaybackEngine
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.ProjectData
+import com.playrx.live.audio.PadNames
 import com.playrx.live.audio.ProjectFile
 import com.playrx.live.audio.ProjectStore
 import com.playrx.live.audio.RecordMode
@@ -122,6 +123,8 @@ class MainActivity : ComponentActivity() {
     private var songVisibleBars by mutableStateOf(8)
     private var songVersion by mutableStateOf(0)
     private var showProjects by mutableStateOf(false)
+    private var meterRevision by mutableStateOf(0)
+    private var padNames by mutableStateOf(PadNames())
     private var activeProjectName by mutableStateOf<String?>(null)
     private var savedProjectRevision by mutableStateOf<ProjectRevision?>(null)
     private val libraryWorker = Executors.newSingleThreadExecutor()
@@ -191,11 +194,12 @@ class MainActivity : ComponentActivity() {
         val scenes: List<LiveScene>,
         val chordFollow: Boolean,
         val mixer: Int,
+        val names: PadNames,
     )
 
     private fun projectRevision() = ProjectRevision(
         bpm, projectKeyMidi, masterVolume, defaultQuantizeBeats, defaultSnapToTempo,
-        patternVersion, sampleVersion, songVersion, liveScenes, followLiveChords, mixerVersion,
+        patternVersion, sampleVersion, songVersion, liveScenes, followLiveChords, mixerVersion, padNames,
     )
 
     private fun dismissStartupCue() {
@@ -268,7 +272,7 @@ class MainActivity : ComponentActivity() {
                     sampleTempoDetectResult = null
                     sampleVersion++
                     dismissSampleSetup()
-                    sampleImportMessage = "Assigned ${info.name} to ${SampleBank.PAD_NAMES[assignment.pad]}"
+                    sampleImportMessage = "Assigned ${info.name} to ${padNames[assignment.pad]}"
                 } else {
                     sampleImportError = "Could not assign ${info.name}. Try again."
                 }
@@ -341,6 +345,7 @@ class MainActivity : ComponentActivity() {
             sequencesJson = engine.sequenceStore.toJson(),
             songJson = engine.songTimeline.toJson(),
             assignmentsJson = assignments,
+            padNames = padNames,
             liveScenes = liveScenes,
             followLiveChords = followLiveChords,
             mixer = engine.snapshotMixer(),
@@ -425,6 +430,7 @@ class MainActivity : ComponentActivity() {
         defaultQuantizeBeats = data.defaultQuantizeBeats
         defaultSnapToTempo = data.defaultSnapToTempo
         liveScenes = data.liveScenes
+        padNames = data.padNames
         followLiveChords = data.followLiveChords
         data.mixer?.fx?.let { fx ->
             delayOn = fx.delayEnabled
@@ -594,6 +600,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resetTransportUi() {
+        meterRevision++
         isPlaying = false
         activeLoops = emptySet()
         armedLoops = emptySet()
@@ -803,6 +810,9 @@ class MainActivity : ComponentActivity() {
             activeLoops = activeLoops,
             armedLoops = armedLoops,
             heldGatePads = heldGatePads,
+            readMeters = engine::readMeters,
+            meterRevision = meterRevision,
+            padNames = padNames,
             padSampleNames = engine.importedPadIds().mapNotNull { pad ->
                 engine.importedSampleName(pad)?.let { pad to it }
             }.toMap(),
@@ -944,6 +954,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 dismissStartupCue()
                 engine.triggerPad(pad)
+                if (!engine.isPlaying) meterRevision++
                 if (engine.isRecording) patternVersion++
                 if (engine.recordMode == RecordMode.SONG) songVersion++
                 selectedPad = pad
@@ -1207,6 +1218,7 @@ class MainActivity : ComponentActivity() {
             dismissStartupCue()
             selectedPad = pad
             engine.pressGatePad(pad)
+            if (!engine.isPlaying) meterRevision++
             heldGatePads = engine.activeGatePads()
         },
         onPadRelease = { pad ->
@@ -1238,6 +1250,7 @@ class MainActivity : ComponentActivity() {
         },
         onDefaultQuantize = { q -> defaultQuantizeBeats = q },
         onDefaultSnapToggle = { defaultSnapToTempo = !defaultSnapToTempo },
+        onPadRename = { pad, name -> padNames = padNames.rename(pad, name) },
         onPadSelect = { pad ->
             selectedPad = pad
             selectedStep = -1
@@ -1376,6 +1389,7 @@ class MainActivity : ComponentActivity() {
         onDrumPadClick = { pad ->
             dismissStartupCue()
             engine.triggerOneShot(pad)
+            if (!engine.isPlaying) meterRevision++
             if (engine.isRecording) patternVersion++
             selectedPad = pad
             activeLoops = engine.activeLoopPads()

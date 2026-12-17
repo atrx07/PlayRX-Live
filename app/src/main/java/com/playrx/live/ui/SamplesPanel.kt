@@ -104,7 +104,7 @@ internal fun SamplesPanel(state: PlayRxState, actions: PlayRxActions) {
     val category = SampleStore.categoryForColumn(SampleBank.columnOf(state.selectedPad))
     val suggested = if (query.isEmpty()) samples.filter { it.category == category }.take(3) else emptyList()
     if (suggested.isNotEmpty()) {
-        Text("Suggested for ${SampleBank.PAD_NAMES[state.selectedPad]}", style = MaterialTheme.typography.bodySmall, color = TextDim)
+        Text("Suggested for ${state.padNames[state.selectedPad]}", style = MaterialTheme.typography.bodySmall, color = TextDim)
         for (sample in suggested) SampleLibraryRow(sample, state, actions)
     }
     for (sample in samples - suggested.toSet()) SampleLibraryRow(sample, state, actions)
@@ -198,7 +198,7 @@ internal fun SampleSetupScreen(state: PlayRxState, actions: PlayRxActions, setup
             enabled = tempoValid && !busy,
             modifier = Modifier.align(Alignment.End).widthIn(max = 360.dp).fillMaxWidth(),
         ) {
-            Text(if (busy) "Assigning…" else "Assign to ${SampleBank.PAD_NAMES[setup.pad]}")
+            Text(if (busy) "Assigning…" else "Assign to ${state.padNames[setup.pad]}")
         }
     }
 }
@@ -207,7 +207,7 @@ internal fun SampleSetupScreen(state: PlayRxState, actions: PlayRxActions, setup
 private fun AssignmentControls(state: PlayRxState, actions: PlayRxActions, setup: PadSample, sample: SampleInfo, key: Int?, sourceBpm: Float?, busy: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Destination", Modifier.weight(1f))
-        PadSelector(setup.pad, enabled = !busy) { pad ->
+        PadSelector(state, setup.pad, enabled = !busy) { pad ->
             actions.onSampleSetupChange(setup.copy(pad = pad))
         }
     }

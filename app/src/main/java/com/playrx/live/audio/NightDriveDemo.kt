@@ -37,6 +37,7 @@ internal object NightDriveDemo {
         section(scenes[1], 3, 4)
         section(scenes[2], 7, 2)
         return ProjectData(
+            padNames = PadNames(colorCodes = false),
             name = name, bpm = 100f, projectKeyMidi = 7, masterVolume = 0.78f,
             defaultQuantizeBeats = 4f, defaultSnapToTempo = true,
             sequencesJson = "[${pattern.toJson()}]", songJson = song.toJson(),

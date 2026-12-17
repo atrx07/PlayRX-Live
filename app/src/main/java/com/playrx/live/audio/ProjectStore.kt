@@ -42,6 +42,7 @@ data class ProjectData(
     val followLiveChords: Boolean = false,
     val mixer: ProjectMix? = null,
     val activeSequenceId: String? = null,
+    val padNames: PadNames = PadNames(),
 )
 
 object ProjectFile {
@@ -106,6 +107,9 @@ object ProjectFile {
         sb.append("\"assignments\":").append(data.assignmentsJson).append(",")
         sb.append("\"scenes\":").append(LiveSceneFile.write(data.liveScenes)).append(",")
         sb.append("\"followLiveChords\":").append(data.followLiveChords)
+        if (data.padNames.colorCodes) sb.append(",\"colorCodes\":true")
+        val labels = data.padNames.encode()
+        if (labels.isNotEmpty()) sb.append(",\"padLabels\":\"$labels\"")
         data.mixer?.let { sb.append(",\"mixer\":").append(it.toJson()) }
         data.activeSequenceId?.let { sb.append(",\"activeSequence\":\"").append(it).append("\"") }
         sb.append("}")
@@ -168,6 +172,7 @@ object ProjectFile {
             liveScenes = LiveSceneFile.read(balancedSection(json, "scenes") ?: "[]"),
             followLiveChords = json.contains("\"followLiveChords\":true"),
             mixer = balancedSection(json, "mixer")?.let(ProjectMix::fromJson),
+            padNames = PadNames.decode(json.contains("\"colorCodes\":true"), stringField(json, "padLabels")),
             activeSequenceId = stringField(json, "activeSequence"),
         )
     }

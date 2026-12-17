@@ -1269,6 +1269,30 @@ class PlaybackEngine : MidiEngine.TimingTarget {
 
     private val pending = ArrayDeque<Voice>()
     private val voices = mutableListOf<Voice>()
+
+    // The display pulls a short snapshot. No UI callbacks or meter work in renderBlock.
+    @Synchronized
+    fun readMeters(out: PlaybackMeters): Boolean {
+        out.transport = totalBeats
+        out.sequence = totalBeats - sequenceStartBar * 4.0
+        out.duration.fill(0f)
+        out.longestLoop = -1
+        val beatsPerFrame = bpm / (60f * SampleBank.SAMPLE_RATE)
+        for (voice in voices) {
+            val pad = voice.sourcePad
+            if (pad !in out.duration.indices || (!voice.transportLocked && pad in activeLoops)) continue
+            val frames = if (voice.maxFrames > 0) minOf(voice.maxFrames, voice.sample.size) else voice.sample.size
+            if (frames > 0) {
+                out.set(pad, (voice.pos % frames) * beatsPerFrame, frames * beatsPerFrame, voice.transportLocked)
+            }
+        }
+        // Built-in loops are sequencer patterns, not continuous audio buffers.
+        for (pad in activeLoops) {
+            if (pad !in importedPads) out.set(pad, out.sequence.mod(4.0).toFloat(), 4f, true)
+        }
+        return isPlaying || pending.isNotEmpty() || voices.any { !it.transportLocked }
+    }
+
     private var track: AudioTrack? = null
     private var thread: Thread? = null
     @Volatile private var running = false
