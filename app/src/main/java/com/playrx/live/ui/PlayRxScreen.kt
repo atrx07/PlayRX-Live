@@ -233,6 +233,7 @@ private fun MidiControls(state: PlayRxState, actions: PlayRxActions) {
         }
         Switch(checked = state.midiClockEnabled, onCheckedChange = actions.onMidiClockEnabled)
     }
+    ConsoleButton("Sync calibration · ${signedMs(state.sync.offsetMs)}", Modifier.fillMaxWidth(), onClick = actions.sync.toggle)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Follow played chords", color = TextMain)

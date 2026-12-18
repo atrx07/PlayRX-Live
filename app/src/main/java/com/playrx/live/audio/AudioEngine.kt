@@ -975,6 +975,31 @@ class PlaybackEngine : MidiEngine.TimingTarget {
     @Volatile private var followMidiClock = false
     private var midiPulse: MidiClockPulse? = null
     private var firstLockBeat = Double.POSITIVE_INFINITY
+    private val syncClick = SyncClick()
+    private var syncOffsetMs = 0
+    private var offsetNanos = 0L
+
+    internal val outputTrack get() = track
+
+    @Synchronized
+    internal fun configureSync(offsetMs: Int, mode: SyncClick.Mode = SyncClick.Mode.OFF) {
+        syncOffsetMs = offsetMs.coerceIn(-SyncCalibration.LIMIT, SyncCalibration.LIMIT)
+        syncClick.mode = mode
+    }
+
+    @Synchronized
+    internal fun calibrationTempo(now: Long = System.nanoTime()): Float? {
+        if (!followMidiClock || !isPlaying || recordMode != RecordMode.OFF) return null
+        return midiPulse?.takeIf { it.beat != null && it.isFresh(now) }?.bpm
+    }
+
+    // Negative means earlier. Shift the output prediction, never MIDI timestamps,
+    // freshness checks or tempo. Slew live adjustments to avoid transport jumps.
+    private fun syncPresentation(presentation: Long, frames: Int): Long {
+        val step = frames * 250_000_000L / SampleBank.SAMPLE_RATE
+        offsetNanos += (syncOffsetMs * 1_000_000L - offsetNanos).coerceIn(-step, step)
+        return presentation - offsetNanos
+    }
 
     @Synchronized
     fun setMidiClockEnabled(enabled: Boolean) {
@@ -1647,6 +1672,8 @@ class PlaybackEngine : MidiEngine.TimingTarget {
     @Synchronized
     internal fun renderBlock(outShorts: ShortArray, now: Long = System.nanoTime(), presentationNanos: Long = now) {
         val blockFrames = outShorts.size / 2
+        val startBeat = totalBeats
+        var clickReady = false
         // Drain pending one-shots into the voice list.
         while (true) {
             val v = pending.removeFirstOrNull() ?: break
@@ -1664,9 +1691,12 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             val pulse = midiPulse?.takeIf { it.isFresh(now) }
             val acquiring = pulse?.beat != null && pulse.beat + 1e-9 >= firstLockBeat
             if (acquiring) firstLockBeat = Double.POSITIVE_INFINITY
-            val endBeat = nextTransportBeat(blockFrames, pulse, presentationNanos, acquiring)
+            val presentation = if (pulse?.beat != null) syncPresentation(presentationNanos, blockFrames)
+                else presentationNanos
+            clickReady = pulse?.beat != null
+            val endBeat = nextTransportBeat(blockFrames, pulse, presentation, acquiring)
             if (pulse?.beat != null && (acquiring || (endBeat / 4).toInt() + 1 != previousBar)) {
-                val outputBeat = pulse.beat + (presentationNanos - pulse.timestampNanos) * pulse.bpm / 60e9
+                val outputBeat = pulse.beat + (presentation - pulse.timestampNanos) * pulse.bpm / 60e9
                 for (voice in voices) {
                     if (!voice.transportLocked) continue
                     val pad = importedPads[voice.sourcePad] ?: continue
@@ -1767,6 +1797,9 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             }
         }
         if (firstFrame < blockFrames) mixFrames(outShorts, firstFrame, blockFrames)
+        if (syncClick.mode != SyncClick.Mode.OFF && isPlaying && clickReady && recordMode == RecordMode.OFF) {
+            syncClick.mix(outShorts, startBeat, totalBeats, masterVolume)
+        }
     }
 
     private fun applyProjectAndScene() {

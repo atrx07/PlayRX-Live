@@ -74,7 +74,7 @@ import kotlin.math.roundToInt
 
 private val Workspaces = listOf("LOOP", "SEQ", "DRUM", "SONG")
 private val Tools = listOf("EDIT" to "Edit", "MIXER" to "Mixer", "FX" to "FX", "SAMPLES" to "Samples")
-private val ControlShape = RoundedCornerShape(9.dp)
+internal val ControlShape = RoundedCornerShape(9.dp)
 private const val PADS_PER_BANK = 16
 private val StarterLoopPad = SampleBank.PAD_NAMES.indexOf("Pad 1")
 
@@ -91,7 +91,8 @@ internal fun PlayRxState.padInput(pad: Int): PadInput = when {
 
 @Composable
 internal fun PerformanceConsole(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
-    if (state.showMidiSetup) MidiSetupDialog(state, actions)
+    if (state.showSync) SyncDialog(state, actions)
+    else if (state.showMidiSetup) MidiSetupDialog(state, actions)
     if (state.showProjects && state.sampleSetup == null) {
         ProjectsOverlay(state, actions)
         return

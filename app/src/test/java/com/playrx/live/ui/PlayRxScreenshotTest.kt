@@ -1,5 +1,10 @@
 package com.playrx.live.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.android.resources.ScreenOrientation
@@ -254,12 +259,29 @@ private fun editMixerState(): PlayRxState {
     )
 }
 
+private fun Paparazzi.captureSync() {
+    val state = playingState().copy(
+        midiClockEnabled = true, clockHasPosition = true, clockTempo = 127f,
+        sync = SyncSettings(output = "USB · PSR-E463", usb = true, offsetMs = -18, verified = true,
+            message = "Verified · 0.6 ms remaining · 6/6 hits agree"),
+    )
+    snapshot {
+        Box(Modifier.fillMaxSize().background(DarkBg).padding(8.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().background(DarkPanel, ControlShape)) {
+                SyncPanel(state, PlayRxActions(), false) {}
+            }
+        }
+    }
+}
+
 class PhonePortraitScreenshotTest {
     @get:Rule
     val paparazzi = Paparazzi(
         deviceConfig = DeviceConfig.PIXEL_6,
         theme = "android:Theme.Material.Light.NoActionBar",
     )
+
+    @Test fun syncCalibration() = paparazzi.captureSync()
 
     @Test fun loopDefault() {
         paparazzi.snapshot { PlayRxScreen(defaultState(), isLandscape = false) }
@@ -324,6 +346,8 @@ class PhoneLandscapeScreenshotTest {
         deviceConfig = DeviceConfig.PIXEL_6.copy(orientation = ScreenOrientation.LANDSCAPE),
         theme = "android:Theme.Material.Light.NoActionBar",
     )
+
+    @Test fun syncCalibration() = paparazzi.captureSync()
 
     @Test fun loopDefault() {
         paparazzi.snapshot { PlayRxScreen(defaultState(), isLandscape = true) }

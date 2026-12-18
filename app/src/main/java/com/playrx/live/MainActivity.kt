@@ -44,6 +44,7 @@ import kotlin.math.roundToInt
 import com.playrx.live.midi.MidiEngine
 import com.playrx.live.midi.MidiClockPulse
 import com.playrx.live.ui.EditorTab
+import com.playrx.live.ui.SyncActions
 import com.playrx.live.audio.SampleEngine
 import com.playrx.live.ui.PlayRxActions
 import com.playrx.live.ui.PlayRxScreen
@@ -112,6 +113,8 @@ class MainActivity : ComponentActivity() {
     private var transportBeat by mutableStateOf(1)
     private var barProgress by mutableStateOf(0f)
     private var showMidiSetup by mutableStateOf(false)
+    private var showSync by mutableStateOf(false)
+    private lateinit var syncController: SyncController
     private var showProjectSettings by mutableStateOf(false)
     private var defaultQuantizeBeats by mutableStateOf(4f)
     private var defaultSnapToTempo by mutableStateOf(true)
@@ -757,6 +760,8 @@ class MainActivity : ComponentActivity() {
             transportBeat = transportBeat,
             barProgress = barProgress,
             showMidiSetup = showMidiSetup,
+            showSync = showSync,
+            sync = syncController.state,
             showProjectSettings = showProjectSettings,
             defaultQuantizeBeats = defaultQuantizeBeats,
             defaultSnapToTempo = defaultSnapToTempo,
@@ -979,6 +984,19 @@ class MainActivity : ComponentActivity() {
             engine.setFollowLiveChords(enabled)
         },
         onMidiClockEnabled = ::setExternalClock,
+        sync = SyncActions(
+            toggle = {
+                if (showSync) syncController.cancel()
+                showSync = !showSync
+            },
+            adjust = syncController::adjust,
+            click = syncController::toggleClick,
+            start = { mic ->
+                stopAudioPreview()
+                syncController.start(mic)
+            },
+            cancel = syncController::cancel,
+        ),
         onChordSplit = { split ->
             chordSplit = split
             midiEngine.setChordSplit(split)
@@ -1591,6 +1609,7 @@ class MainActivity : ComponentActivity() {
             mainHandler.post { masterCaptureFull = engine.masterCaptureFull }
         }
         engine.start()
+        syncController = SyncController(this, engine)
 
         midiEngine = MidiEngine(this, engine)
         midiEngine.setChordSplit(chordSplit)
@@ -1632,7 +1651,13 @@ class MainActivity : ComponentActivity() {
         outState.putInt("importTargetPad", importTargetPad)
     }
 
+    override fun onStop() {
+        syncController.cancel()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        syncController.close()
         stopAudioPreview()
         midiEngine.close()
         mainHandler.removeCallbacks(clockExpired)

@@ -15,6 +15,14 @@ PlayRX Live is built to work **in parallel with a Yamaha PSR-SX arranger keyboar
 
 Use **Menu → Scenes** to capture a sequence and the currently playing loops as a named scene. SEQ patterns can hold up to eight bars. **Cue** beside a saved project loads its samples before switching at the next bar, and the master recording carries across the switch. Imported audio retains stereo and can optionally follow the project key.
 
+## Calibrate the keyboard clock
+
+If the BPM is steady but PlayRX sounds consistently early or late, open **MIDI setup → Sync calibration** or tap the tempo button and choose **Sync calibration**. Set **Follow USB MIDI clock** first. Start a simple, straight keyboard rhythm with a kick on every beat at 70–150 BPM. Wait for **Following keyboard bars**.
+
+Choose **USB return** for a keyboard that sends its own performance and PlayRX back over USB. On a PSR-E463, check **Audio Loop Back** (function 056). Disable input monitoring in other apps to prevent feedback. **Phone mic** is an alternative when listening through a speaker.
+
+Tap **Auto calibrate** and allow audio capture. Keep the rhythm steady for both passes. PlayRX temporarily plays only test clicks, then saves the correction if the second measurement confirms it. Use **Test click**, the slider or the 1 ms buttons to fine-tune by ear. Negative values advance PlayRX. **Reset** clears the correction for this output. See [keyboard setup](docs/PSR-SX.md#sync-calibration) for routing and troubleshooting.
+
 ## Read the pads and counters
 
 Blank projects label each column by color, then number its rows from 1 to 6. The columns are R (red), O (orange), Y (yellow), G (green), C (cyan), P (pink), V (violet) and B (blue). Open **Edit**, select a pad and tap the pencil beside its name. Apply an empty name to restore its default. Saving the project keeps these labels, including on pads with no imported sample. Existing projects and the two starter sets retain their instrument names.

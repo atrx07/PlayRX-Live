@@ -8,6 +8,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -63,6 +65,15 @@ class MidiDemoTest {
             ui.onNodeWithText("Groove").performClick()
             ui.waitUntil(5000) { engine.activeLoopPads() == setOf(8, 4, 5) }
         }
+    }
+
+    @Test fun calibrationOpensWithoutRecordingAndRequiresAnActiveClock() {
+        ui.onNodeWithContentDescription("Tempo and project settings").performClick()
+        ui.onNodeWithText("Sync calibration ·", substring = true).performScrollTo().performClick()
+        ui.onNodeWithText("Sync calibration").assertIsDisplayed()
+        ui.onNodeWithText("Auto calibrate").assertIsNotEnabled()
+        ui.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("Project settings").assertExists()
     }
 
     @Test fun tapAgainCancelsTheStopCueWithoutInterruptingTheLoop() {
