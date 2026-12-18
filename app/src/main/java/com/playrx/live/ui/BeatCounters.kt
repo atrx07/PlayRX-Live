@@ -42,12 +42,14 @@ internal class BeatCounter {
 
 internal class ConsoleCounters {
     val pads = List(SampleBank.PAD_COUNT) { BeatCounter() }
+    var previewPad by mutableIntStateOf(-1)
     val loop = BeatCounter()
     val sequence = BeatCounter()
     val drums = BeatCounter()
     val song = BeatCounter()
 
     fun refresh(meters: PlaybackMeters, patternBars: Int, songBars: Int) {
+        previewPad = meters.previewPad ?: -1
         for (pad in pads.indices) pads[pad].update(meters.position[pad], meters.duration[pad])
         val bar = meters.transport.mod(4.0).toFloat()
         val longest = meters.longestLoop

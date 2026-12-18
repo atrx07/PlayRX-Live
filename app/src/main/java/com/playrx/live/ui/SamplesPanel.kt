@@ -48,7 +48,7 @@ internal fun PlayMode.label(): String = when (this) {
 
 private val sourcePitchNames = listOf("C", "C# / D♭", "D", "D# / E♭", "E", "F", "F# / G♭", "G", "G# / A♭", "A", "A# / B♭", "B")
 
-private fun SampleInfo.sourceKeyLabel(key: Int?): String {
+internal fun SampleInfo.sourceKeyLabel(key: Int?): String {
     if (key == null) return "Unknown"
     val mode = originalKeyMode.takeIf { key == originalKeyMidi }
     val name = sourcePitchNames[key.mod(12)]
@@ -283,7 +283,7 @@ internal fun FitLoopControl(checked: Boolean, enabled: Boolean, onChange: (Boole
 }
 
 @Composable
-private fun SourceKeyControl(label: String, busy: Boolean, onSelect: (Int?) -> Unit) {
+internal fun SourceKeyControl(label: String, busy: Boolean, onSelect: (Int?) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Source key", Modifier.weight(1f))
         Box {

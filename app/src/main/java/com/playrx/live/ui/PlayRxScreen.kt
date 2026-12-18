@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -65,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import com.playrx.live.audio.BeatRepeat
 import com.playrx.live.audio.DelayDivision
 import com.playrx.live.audio.FxMath
-import com.playrx.live.audio.PadNames
 import com.playrx.live.audio.SampleBank
 import com.playrx.live.audio.ScaleKeyboard
 import kotlin.math.ln
@@ -471,7 +469,7 @@ private fun DelayControls(state: PlayRxState, actions: PlayRxActions) {
     }
 }
 
-private fun formatCutoff(hz: Float): String = when {
+internal fun formatCutoff(hz: Float): String = when {
     hz <= 0f || hz >= 20000f -> "Off"
     hz >= 1000f -> "%.1f kHz".format(hz / 1000f)
     else -> "${hz.toInt()} Hz"
@@ -486,10 +484,10 @@ private fun filterHzToSlider(hz: Float): Float =
 
 /** EDIT filter slider: same log curve, but the top is 20000 Hz =
  * fully open (PadSample's default), shown as Off. */
-private fun editFilterSliderToHz(t: Float): Float =
+internal fun editFilterSliderToHz(t: Float): Float =
     if (t >= 0.98f) 20000f else (200f * kotlin.math.exp(t * ln(90f)))
 
-private fun editFilterHzToSlider(hz: Float): Float =
+internal fun editFilterHzToSlider(hz: Float): Float =
     if (hz >= 20000f) 1f else (ln(hz / 200f) / ln(90f)).coerceIn(0f, 1f)
 
 @Composable
@@ -532,33 +530,6 @@ private fun XyPad(state: PlayRxState, actions: PlayRxActions) {
 }
 
 @Composable
-private fun WaveformView(state: PlayRxState) {
-    // EDIT waveform (2026-11-08): peak bars from the assigned
-    // sample's raw frames, with white trim markers. Built-in synth
-    // pads have no waveform to show.
-    val peaks = state.samplePeaks
-    Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
-        drawRect(color = DarkTab, size = size)
-        if (peaks.isNotEmpty()) {
-            val barW = size.width / peaks.size
-            for (i in peaks.indices) {
-                val h = (peaks[i] * size.height).coerceAtLeast(2f)
-                val top = (size.height - h) / 2f
-                drawRect(
-                    color = AccentAmber,
-                    topLeft = Offset(i * barW + 1f, top),
-                    size = Size((barW - 2f).coerceAtLeast(1f), h),
-                )
-            }
-            val sx = state.sampleTrimStart * size.width
-            val ex = state.sampleTrimEnd * size.width
-            drawLine(Color.White, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 2f)
-            drawLine(Color.White, Offset(ex, 0f), Offset(ex, size.height), strokeWidth = 2f)
-        }
-    }
-}
-
-@Composable
 private fun ColumnFilterPanel(state: PlayRxState, actions: PlayRxActions) {
     Text(
         "One-pole low-pass per column. Slider left = bypass; right = 18 kHz.",
@@ -591,207 +562,6 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
     // the background.
     Column(modifier = modifier.background(DarkPanel, RoundedCornerShape(16.dp)).padding(12.dp)) {
         when (state.selectedPanel) {
-            "EDIT" -> {
-                PadNameControls(state, actions)
-                // Advanced sample engine (2026-11-01): these controls
-                // only change the sound when a sample is assigned to
-                // the selected pad; with the built-in synth they are
-                // shown for the pad's future sample, not faked as live.
-                Text(
-                    "Sample: ${state.selectedPadSampleName ?: "Built-in synth (no sample assigned)"}",
-                    style = MaterialTheme.typography.bodySmall, color = TextDim,
-                )
-                if (state.samplePeaks.isNotEmpty()) {
-                    Text("Waveform", color = TextMain)
-                    WaveformView(state)
-                }
-                PadEditPanel(state, actions)
-                Text("Play mode", color = TextMain)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (mode in listOf("LOOP", "ONE_SHOT", "GATE")) {
-                        val sel = state.samplePlayMode == mode
-                        Button(
-                            onClick = { actions.onSamplePlayMode(mode) },
-                            contentPadding = PaddingValues(4.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (sel) AccentAmber else DarkTab,
-                                contentColor = if (sel) Color.Black else TextDim,
-                            ),
-                        ) {
-                            Text(mode, fontSize = 10.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-                Text("Transpose: ${state.sampleTranspose} semitones", color = TextMain)
-                Slider(
-                    value = state.sampleTranspose.toFloat(),
-                    onValueChange = { actions.onSampleTranspose(it.toInt()) },
-                    valueRange = -12f..12f, steps = 23,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val snap = state.sampleSnapToTempo
-                    Button(
-                        onClick = actions.onSampleSnapToggle,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (snap) AccentAmber else DarkTab,
-                            contentColor = if (snap) Color.Black else TextMain,
-                        ),
-                    ) { Text(if (snap) "Snap: On" else "Snap: Off") }
-                    val cut = state.sampleCutToGrid
-                    Button(
-                        onClick = actions.onSampleCutToggle,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (cut) AccentAmber else DarkTab,
-                            contentColor = if (cut) Color.Black else TextMain,
-                        ),
-                    ) { Text(if (cut) "Cut: On" else "Cut: Off") }
-                    val rev = state.sampleReverse
-                    Button(
-                        onClick = actions.onSampleReverseToggle,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (rev) AccentAmber else DarkTab,
-                            contentColor = if (rev) Color.Black else TextMain,
-                        ),
-                    ) { Text(if (rev) "Reverse: On" else "Reverse") }
-                }
-                if (state.selectedPadSampleName != null) {
-                    Text(
-                        "Original BPM: ${state.sampleOriginalBpm?.let(::bpmText) ?: "Unknown"} — Snap uses this to match the project tempo.",
-                        color = TextMain,
-                    )
-                    Slider(
-                        value = (state.sampleOriginalBpm ?: state.bpm).coerceIn(30f, 260f),
-                        onValueChange = { actions.onSampleOriginalBpm(it) },
-                        valueRange = 30f..260f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    if (state.samplePlayMode == "LOOP" && state.sampleSnapToTempo && state.sampleOriginalBpm != null) {
-                        FitLoopControl(state.sampleFitLoopToBars, true, actions.onFitLoopToBars)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = actions.onSampleDetectTempo,
-                            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-                        ) { Text("Detect tempo") }
-                        // One-tap octave correction: tempo detection
-                        // is inherently ambiguous for half-time /
-                        // double-time feels, so a wrong octave must
-                        // not mean dragging the slider across the range.
-                        Button(
-                            onClick = { actions.onSampleOriginalBpm((state.sampleOriginalBpm ?: state.bpm) * 2f) },
-                            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-                        ) { Text("×2") }
-                        Button(
-                            onClick = { actions.onSampleOriginalBpm((state.sampleOriginalBpm ?: state.bpm) / 2f) },
-                            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-                        ) { Text("÷2") }
-                        if (state.sampleTempoDetectResult != null) {
-                            Text(state.sampleTempoDetectResult, style = MaterialTheme.typography.bodySmall, color = TextDim, modifier = Modifier.weight(1f))
-                        }
-                    }
-                    Text("Original key: ${state.sampleOriginalKey?.let(::pitchName) ?: "Unknown"} — sets the source for project-key transposition.", color = TextMain)
-                    Slider(
-                        value = (state.sampleOriginalKey ?: state.projectKeyMidi).toFloat(),
-                        onValueChange = { actions.onSampleOriginalKey(it.toInt()) },
-                        valueRange = 0f..11f, steps = 10,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    SampleChordControl(state.sampleFollowsChord, state.followLiveChords, state.sampleOriginalKey,
-                        true, actions.onSampleFollowChord)
-                    if (!SampleBank.isDrumPad(state.selectedPad)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Follow project key", Modifier.weight(1f))
-                            Switch(
-                                checked = state.sampleFollowsProjectKey,
-                                onCheckedChange = { actions.onSampleFollowKeyToggle() },
-                            )
-                        }
-                    }
-                    Text("Loop start: ${if (state.sampleQuantizeBeats == 0f) "Immediate" else if (state.sampleQuantizeBeats == 1f) "Next beat" else "Next bar"} — a loop tapped mid-bar waits for this boundary, so you never have to time the tap.", color = TextMain)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((label, q) in listOf("Off" to 0f, "Beat" to 1f, "Bar" to 4f)) {
-                            val sel = state.sampleQuantizeBeats == q
-                            Button(
-                                onClick = { actions.onSampleQuantize(q) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (sel) AccentAmber else DarkTab,
-                                    contentColor = if (sel) Color.Black else TextMain,
-                                ),
-                            ) { Text(label) }
-                        }
-                    }
-                    // Waveform + Gain / Pan / Filter / Repeat / Trim
-                    // (2026-11-08): the EDIT completeness slice. All
-                    // of these re-render the pad's sample through the
-                    // existing update path, so a change lands live on
-                    // a playing loop via the voice swap.
-                    Text("Gain: ${(state.sampleGain * 100).toInt()}%", color = TextMain)
-                    Slider(
-                        value = state.sampleGain,
-                        onValueChange = actions.onSampleGain,
-                        valueRange = 0f..2f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    Text("Pan: ${if (state.samplePan == 0f) "Centre" else if (state.samplePan < 0f) "Left ${(-state.samplePan * 100).toInt()}%" else "Right ${(state.samplePan * 100).toInt()}%"}", color = TextMain)
-                    Slider(
-                        value = state.samplePan,
-                        onValueChange = actions.onSamplePan,
-                        valueRange = -1f..1f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    Text("Filter: ${formatCutoff(state.sampleFilterHz)}", color = TextMain)
-                    Slider(
-                        value = editFilterHzToSlider(state.sampleFilterHz),
-                        onValueChange = { actions.onSampleFilter(editFilterSliderToHz(it)) },
-                        valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    if (state.samplePlayMode != "LOOP") {
-                        Text("Repeat: ${state.sampleRepeat}x", color = TextMain)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { actions.onSampleRepeat((state.sampleRepeat - 1).coerceAtLeast(1)) },
-                                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-                            ) { Text("−") }
-                            Text("${state.sampleRepeat}x", color = TextMain, modifier = Modifier.weight(1f))
-                            Button(
-                                onClick = { actions.onSampleRepeat((state.sampleRepeat + 1).coerceAtMost(8)) },
-                                colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = TextMain),
-                            ) { Text("+") }
-                        }
-                    }
-                    Text("Trim: ${(state.sampleTrimStart * 100).toInt()}% – ${(state.sampleTrimEnd * 100).toInt()}%", color = TextMain)
-                    Slider(
-                        value = state.sampleTrimStart,
-                        onValueChange = { actions.onSampleTrimStart(it.coerceIn(0f, state.sampleTrimEnd - 0.01f)) },
-                        valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    Slider(
-                        value = state.sampleTrimEnd,
-                        onValueChange = { actions.onSampleTrimEnd(it.coerceIn(state.sampleTrimStart + 0.01f, 1f)) },
-                        valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = actions.onSampleUnload,
-                            colors = ButtonDefaults.buttonColors(containerColor = DarkTab, contentColor = Color(0xFFFF6B6B)),
-                        ) { Text("Unload") }
-                        Button(
-                            onClick = actions.onSampleReplace,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color.Black),
-                        ) { Text("Replace…") }
-                    }
-                }
-                Text(
-                    "Snap = tempo-stretch to project BPM, pitch kept. " +
-                        "Cut = start/end snap to the 16th grid at project BPM. " +
-                        "Follow project key transposes melodic samples with a source key.",
-                    style = MaterialTheme.typography.bodySmall, color = TextDim,
-                )
-            }
             "FX" -> {
                 FxPanel(state, actions)
             }
@@ -819,84 +589,6 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
                 } else {
                     ColumnMixer(state, actions)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PadNameControls(state: PlayRxState, actions: PlayRxActions) {
-    val pad = state.selectedPad
-    var editing by remember(pad) { mutableStateOf(false) }
-    if (!editing) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ConsoleButton("Rename") { editing = true }
-            ConsoleButton(
-                if (state.editPattern) "Audition pads" else "Select pads",
-                highlighted = state.editPattern,
-                onClick = actions.onEditToggle,
-            )
-        }
-        return
-    }
-    var draft by remember(pad) { mutableStateOf(state.padNames[pad]) }
-    fun save() {
-        actions.onPadRename(pad, draft)
-        editing = false
-    }
-    TextField(
-        value = draft,
-        onValueChange = { if (it.length <= PadNames.MAX_LENGTH) draft = it },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("Pad name") },
-        supportingText = { Text("Clear to restore ${state.padNames.default(pad)}") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { save() }),
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ConsoleButton("Apply", highlighted = true, onClick = { save() })
-        TextButton(onClick = { editing = false }) { Text("Cancel") }
-    }
-}
-
-@Composable
-private fun PadEditPanel(state: PlayRxState, actions: PlayRxActions) {
-    val pad = state.selectedPad
-    val type = state.padPlayModes[pad]?.label() ?: if (SampleBank.isLoopPad(pad)) "Loop" else "One-shot"
-    val col = columnColor(SampleBank.columnOf(pad))
-    Column {
-        Text(
-            "${state.padNames[pad]} · $type",
-            style = MaterialTheme.typography.bodySmall, color = TextDim,
-        )
-        Text("Pad volume: ${(state.padVolumes[pad] * 100).toInt()}%", color = TextMain)
-        Slider(
-            value = state.padVolumes[pad],
-            onValueChange = { actions.onPadVolume(pad, it) },
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(thumbColor = col, activeTrackColor = col, inactiveTrackColor = col.copy(alpha = 0.25f)),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val muted = state.padMuted[pad]
-            Button(
-                onClick = { actions.onPadMuteToggle(pad) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (muted) Color.White else DarkTab,
-                    contentColor = if (muted) Color.Black else TextMain,
-                ),
-            ) {
-                Text(if (muted) "Muted" else "Mute")
-            }
-            val solo = state.padSolo[pad]
-            Button(
-                onClick = { actions.onPadSoloToggle(pad) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (solo) AccentAmber else DarkTab,
-                    contentColor = if (solo) Color.Black else TextMain,
-                ),
-            ) {
-                Text(if (solo) "Soloed" else "Solo")
             }
         }
     }

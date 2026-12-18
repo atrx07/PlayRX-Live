@@ -43,6 +43,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.playrx.live.midi.MidiEngine
 import com.playrx.live.midi.MidiClockPulse
+import com.playrx.live.ui.EditorTab
+import com.playrx.live.audio.SampleEngine
 import com.playrx.live.ui.PlayRxActions
 import com.playrx.live.ui.PlayRxScreen
 import com.playrx.live.ui.PlayRxState
@@ -114,6 +116,9 @@ class MainActivity : ComponentActivity() {
     private var showProjectSettings by mutableStateOf(false)
     private var defaultQuantizeBeats by mutableStateOf(4f)
     private var defaultSnapToTempo by mutableStateOf(true)
+    private var editorTab by mutableStateOf(EditorTab.WAVEFORM)
+    private var detectingSource by mutableStateOf(false)
+    private var detectionSourceId: String? = null
     private var sampleTempoDetectResult by mutableStateOf<String?>(null)
     private var selectedStep by mutableStateOf(-1)
     private var isRecording by mutableStateOf(false)
@@ -757,7 +762,7 @@ class MainActivity : ComponentActivity() {
             showProjectSettings = showProjectSettings,
             defaultQuantizeBeats = defaultQuantizeBeats,
             defaultSnapToTempo = defaultSnapToTempo,
-            sampleTempoDetectResult = sampleTempoDetectResult,
+            sampleTempoDetectResult = sampleTempoDetectResult.takeIf { engine.importedSampleInfo(selectedPad)?.id == detectionSourceId },
             sequences = engine.sequences().map { Triple(it.id, it.name, it.stepCount()) },
             selectedSequenceId = selectedSeq?.id ?: "seq-1",
             selectedSequenceLoop = selectedSeq?.loop ?: true,
@@ -859,7 +864,13 @@ class MainActivity : ComponentActivity() {
                 if (a == null || info == null || a.endFrame < 0 || info.frames <= 0) 1f
                 else (a.endFrame.toFloat() / info.frames).coerceIn(0f, 1f)
             },
-            samplePeaks = engine.samplePeaks(selectedPad).toList(),
+            editorTab = editorTab,
+            editorInfo = engine.importedSampleInfo(selectedPad),
+            renderedBeats = engine.renderedBeats(selectedPad),
+            padTuning = if (selectedPanel == "EDIT") engine.padTuning(selectedPad) else null,
+            fadeInMs = (engine.importedAssignment(selectedPad)?.fadeInFrames ?: 0) * 1000f / SampleBank.SAMPLE_RATE,
+            fadeOutMs = (engine.importedAssignment(selectedPad)?.fadeOutFrames ?: 0) * 1000f / SampleBank.SAMPLE_RATE,
+            detectingSource = detectingSource,
             gatePads = engine.importedPadIds().filter {
                 engine.importedAssignment(it)?.playMode == PlayMode.GATE
             }.toSet(),
@@ -884,18 +895,44 @@ class MainActivity : ComponentActivity() {
         isPlaying = next
     }
 
-    private fun detectSampleTempo() {
-        val detected = engine.detectImportedTempo(selectedPad)
-        if (detected != null) {
-            val info = engine.importedSampleInfo(selectedPad)
-            if (info != null) {
-                sampleList = sampleList.map { if (it.id == info.id) info else it }
-                SampleStore.updateSampleInfo(this, info)
+    private fun detectSource(key: Boolean) {
+        if (detectingSource) return
+        val pad = selectedPad
+        val info = engine.importedSampleInfo(pad) ?: return
+        val pcm = engine.loadedSource(info) ?: return
+        detectingSource = true
+        detectionSourceId = info.id
+        sampleTempoDetectResult = null
+        libraryWorker.execute {
+            val updated = runCatching {
+                val frames = pcm.analysisFrames()
+                if (key) SampleEngine.detectKey(frames, info.sampleRate)?.let {
+                    info.copy(originalKeyMidi = it.pitchClass, originalKeyMode = it.mode)
+                } else SampleEngine.detectBpm(frames, info.sampleRate)?.let { info.copy(originalBpm = it) }
+            }.getOrNull()
+            mainHandler.post {
+                detectingSource = false
+                if (isDestroyed || selectedPad != pad || engine.importedSampleInfo(pad) != info ||
+                    engine.loadedSource(info) !== pcm) return@post
+                if (updated == null) {
+                    sampleTempoDetectResult = if (key) "No clear key. Choose a source key."
+                        else "No clear tempo. Set the source BPM."
+                } else {
+                    setSourceInfo(updated, updateKey = key)
+                    sampleTempoDetectResult = if (key) "Detected key updated." else "Detected tempo updated."
+                }
             }
-            sampleTempoDetectResult = "Detected ${detected.toInt()} BPM"
-        } else {
-            sampleTempoDetectResult = "No clear tempo found — set it manually."
         }
+    }
+
+    private fun setSourceInfo(updated: SampleInfo, updateKey: Boolean = false) {
+        sampleTempoDetectResult = null
+        engine.updateImportedSampleInfo(updated.id, updated)
+        if (updateKey && updated.originalKeyMidi != null && engine.importedAssignment(selectedPad)?.followChordRoot == null) {
+            engine.setPadChordFollow(selectedPad, true)
+        }
+        sampleList = sampleList.map { if (it.id == updated.id) updated.copy(category = it.category) else it }
+        SampleStore.updateSampleInfo(this, sampleList.firstOrNull { it.id == updated.id } ?: updated)
         sampleVersion++
     }
 
@@ -1129,27 +1166,12 @@ class MainActivity : ComponentActivity() {
                 sampleVersion++
             }
         },
-        onSampleOriginalBpm = { bpmValue ->
-            val info = engine.importedSampleInfo(selectedPad)
-            if (info != null) {
-                val updated = info.copy(originalBpm = bpmValue.coerceIn(30f, 260f))
-                engine.updateImportedSampleInfo(info.id, updated)
-                sampleList = sampleList.map { if (it.id == info.id) updated else it }
-                SampleStore.updateSampleInfo(this, updated)
-                sampleVersion++
-            }
+        onSampleOriginalBpm = { value ->
+            engine.importedSampleInfo(selectedPad)?.let { setSourceInfo(it.copy(originalBpm = value.coerceIn(30f, 260f))) }
         },
         onSampleOriginalKey = { key ->
-            val info = engine.importedSampleInfo(selectedPad)
-            if (info != null) {
-                val updated = info.copy(originalKeyMidi = key, originalKeyMode = null)
-                engine.updateImportedSampleInfo(info.id, updated)
-                if (engine.importedAssignment(selectedPad)?.followChordRoot == null) {
-                    engine.setPadChordFollow(selectedPad, true)
-                }
-                sampleList = sampleList.map { if (it.id == info.id) updated else it }
-                SampleStore.updateSampleInfo(this, updated)
-                sampleVersion++
+            engine.importedSampleInfo(selectedPad)?.let {
+                setSourceInfo(it.copy(originalKeyMidi = key, originalKeyMode = null), updateKey = true)
             }
         },
         onSampleQuantize = { q ->
@@ -1159,7 +1181,23 @@ class MainActivity : ComponentActivity() {
                 sampleVersion++
             }
         },
-        onSampleDetectTempo = ::detectSampleTempo,
+        onSampleDetectTempo = { detectSource(key = false) },
+        onSampleDetectKey = { detectSource(key = true) },
+        onEditorTab = { editorTab = it },
+        onEditorPreview = { pad ->
+            if (pad != null) stopAudioPreview()
+            engine.previewPad(pad)
+            if (!isPlaying) meterRevision++
+        },
+        readWaveform = { pad -> engine.samplePeaks(pad, 768).toList() },
+        onFade = { fadeIn, ms ->
+            engine.importedAssignment(selectedPad)?.let { current ->
+                val frames = (ms * SampleBank.SAMPLE_RATE / 1000f).toInt()
+                engine.updateImportedAssignment(selectedPad, if (fadeIn) current.copy(fadeInFrames = frames)
+                    else current.copy(fadeOutFrames = frames))
+                sampleVersion++
+            }
+        },
         onSampleGain = { gain ->
             val cur = engine.importedAssignment(selectedPad)
             if (cur != null) {

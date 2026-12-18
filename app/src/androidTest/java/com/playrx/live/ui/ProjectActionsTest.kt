@@ -1,6 +1,10 @@
 package com.playrx.live.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -20,13 +24,28 @@ import org.junit.Test
 class ProjectActionsTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun editorKeepsSoundTabAcrossPadsAndResetsLevelOnDoubleTap() {
+        ui.onNodeWithContentDescription("Edit").performClick()
+        ui.onNodeWithText("Sound").performClick()
+        ui.onNodeWithText("R1").performClick()
+        ui.onNodeWithText("Y1").performClick()
+        ui.onNodeWithText("Sound").assertIsSelected()
+        ui.onNodeWithText("Y1").assertIsDisplayed()
+        val level = ui.onNodeWithContentDescription("Pad level")
+        level.performTouchInput { swipeLeft() }
+        ui.onNodeWithText("100%").assertDoesNotExist()
+        level.performTouchInput { doubleClick() }
+        ui.onNodeWithText("100%").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Close editor").performClick()
+    }
+
     @Test fun renameUnassignedPadSaveReopenAndRestoreDefault() {
         fun rename(label: String) {
             ui.onNodeWithContentDescription("Edit").performClick()
-            ui.onNodeWithText("Rename").performClick()
+            ui.onNodeWithContentDescription("Rename pad").performClick()
             ui.onNode(hasSetTextAction()).performTextReplacement(label)
             ui.onNodeWithText("Apply").performClick()
-            ui.onNodeWithText("Close").performClick()
+            ui.onNodeWithContentDescription("Close editor").performClick()
         }
         fun library() {
             ui.onNodeWithText("Menu").performClick()

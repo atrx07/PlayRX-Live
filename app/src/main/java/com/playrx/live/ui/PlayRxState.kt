@@ -2,6 +2,7 @@ package com.playrx.live.ui
 
 import com.playrx.live.audio.LiveScene
 import com.playrx.live.audio.PadNames
+import com.playrx.live.audio.PadTuning
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.PlaybackMeters
@@ -78,6 +79,13 @@ data class PlayRxState(
     val audioPreviewId: String? = null,
     /** Sample assigned to the selected pad, or null = built-in synth. */
     val selectedPadSampleName: String? = null,
+    val editorTab: EditorTab = EditorTab.WAVEFORM,
+    val editorInfo: SampleInfo? = null,
+    val padTuning: PadTuning? = null,
+    val renderedBeats: Float? = null,
+    val fadeInMs: Float = 0f,
+    val fadeOutMs: Float = 0f,
+    val detectingSource: Boolean = false,
     val samplePlayMode: String = "LOOP",
     val sampleTranspose: Int = 0,
     val sampleFitLoopToBars: Boolean = false,
@@ -208,6 +216,11 @@ data class PlayRxActions(
     val onColumnFilter: (Int, Float) -> Unit = { _, _ -> },
     val onMixerTab: (String) -> Unit = {},
     val onXy: (Float, Float) -> Unit = { _, _ -> },
+    val onEditorTab: (EditorTab) -> Unit = {},
+    val onEditorPreview: (Int?) -> Unit = {},
+    val readWaveform: ((Int) -> List<Float>)? = null,
+    val onFade: (Boolean, Float) -> Unit = { _, _ -> },
+    val onSampleDetectKey: () -> Unit = {},
     val onEditToggle: () -> Unit = {},
     val onTabSelect: (String) -> Unit = {},
     val onPanelSelect: (String?) -> Unit = {},
@@ -237,7 +250,7 @@ data class PlayRxActions(
     val onSampleCutToggle: () -> Unit = {},
     val onSampleReverseToggle: () -> Unit = {},
     val onSampleOriginalBpm: (Float) -> Unit = {},
-    val onSampleOriginalKey: (Int) -> Unit = {},
+    val onSampleOriginalKey: (Int?) -> Unit = {},
     val onSampleQuantize: (Float) -> Unit = {},
     val onSampleDetectTempo: () -> Unit = {},
     val onSampleGain: (Float) -> Unit = {},

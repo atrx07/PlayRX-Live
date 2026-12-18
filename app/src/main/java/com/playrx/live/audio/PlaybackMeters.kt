@@ -4,6 +4,7 @@ package com.playrx.live.audio
 class PlaybackMeters {
     val position = FloatArray(SampleBank.PAD_COUNT)
     val duration = FloatArray(SampleBank.PAD_COUNT)
+    var previewPad: Int? = null
     var longestLoop = -1
     var transport = 0.0
     var sequence = 0.0

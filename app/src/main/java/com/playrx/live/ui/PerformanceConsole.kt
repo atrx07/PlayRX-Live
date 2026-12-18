@@ -456,16 +456,17 @@ internal fun ChoiceButton(
 private fun ConsoleWorkspace(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean) {
     BoxWithConstraints(Modifier.fillMaxSize().padding(5.dp)) {
         val panel = state.selectedPanel
-        val toolWidth = (maxWidth * 0.35f).coerceIn(282.dp, 416.dp)
-        val splitTools = maxWidth >= 740.dp && state.selectedTab == "LOOP" &&
-            (panel == "EDIT" || panel == "SAMPLES")
+        val toolWidth = if (panel == "EDIT") (maxWidth * 0.38f).coerceIn(274.dp, 480.dp)
+            else (maxWidth * 0.35f).coerceIn(282.dp, 416.dp)
+        val splitTools = state.selectedTab == "LOOP" &&
+            ((panel == "EDIT" && maxWidth >= 690.dp) || (panel == "SAMPLES" && maxWidth >= 740.dp))
         if (isLandscape && maxWidth >= 560.dp) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (panel == null) {
                     WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
                 } else if (splitTools) {
                     WorkspaceContent(state, actions, isLandscape, Modifier.weight(1f))
-                    ToolPane(state, actions, panel, Modifier.width(toolWidth))
+                    ToolPane(state, actions, panel, Modifier.width(toolWidth), showGridMode = true)
                 } else {
                     ToolPane(state, actions, panel, Modifier.weight(1f))
                 }
@@ -508,10 +509,14 @@ private fun ToolButtons(state: PlayRxState, actions: PlayRxActions, buttonModifi
 }
 
 @Composable
-private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, modifier: Modifier) {
+private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, modifier: Modifier, showGridMode: Boolean = false) {
     Column(
         modifier = modifier.fillMaxHeight().fillMaxWidth().clip(ControlShape).background(DarkPanel),
     ) {
+        if (panel == "EDIT") {
+            PadEditor(state, actions, showGridMode)
+            return@Column
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -524,14 +529,14 @@ private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, 
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (panel == "EDIT" || panel == "SAMPLES") {
+            if (panel == "SAMPLES") {
                 PadSelector(state, state.selectedPad, prefix = "Pad: ", onSelect = actions.onPadSelect)
             }
             ConsoleButton("Close") { actions.onPanelSelect(null) }
         }
         HorizontalDivider(color = DarkTab)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            if (panel == "EDIT" || panel == "SAMPLES") {
+            if (panel == "SAMPLES") {
                 Box(Modifier.padding(horizontal = 12.dp)) { SampleImportFeedback(state) }
             }
             BottomPanel(state, actions, Modifier.fillMaxWidth())
@@ -560,7 +565,11 @@ internal fun PadSelector(state: PlayRxState, pad: Int, prefix: String = "", enab
 private fun WorkspaceContent(state: PlayRxState, actions: PlayRxActions, isLandscape: Boolean, modifier: Modifier) {
     when (state.selectedTab) {
         "LOOP" -> BoxWithConstraints(modifier.fillMaxSize()) {
-            val fullGrid = maxWidth >= (if (isLandscape) 440.dp else 600.dp)
+            val fullGrid = maxWidth >= when {
+                isLandscape && state.selectedPanel == "EDIT" -> 350.dp
+                isLandscape -> 440.dp
+                else -> 600.dp
+            }
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val sequenceHasHits = state.sequences.any { it.first == state.selectedSequenceId && it.third > 0 }
                 if (state.isPlaying && state.activeLoops.isEmpty() && state.heldGatePads.isEmpty() && !sequenceHasHits) {
@@ -642,8 +651,9 @@ private fun PerformanceGrid(
         val padHeight = ((maxHeight - gap * (rows - 1)) / rows).coerceAtLeast(minimumHeight)
         val padWidth = (maxWidth - gap * (columns - 1)) / columns
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val stack = padWidth < 105.dp * fontScale && padHeight >= 64.dp * fontScale
-        val terse = !stack && (padWidth < 93.dp * fontScale || padHeight < 33.dp * fontScale)
+        val editing = state.selectedPanel == "EDIT" && columns == 8
+        val stack = editing || (padWidth < 105.dp * fontScale && padHeight >= 64.dp * fontScale)
+        val terse = editing || (!stack && (padWidth < 93.dp * fontScale || padHeight < 33.dp * fontScale))
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             verticalArrangement = Arrangement.spacedBy(gap),
@@ -742,9 +752,9 @@ private fun PerformancePad(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
             ) {
-                PadIndicator(mode, meter, tint, Modifier.size(if (compact) 21.dp else 26.dp))
+                PadIndicator(mode, meter, tint, Modifier.size(if (terse) 16.dp else if (compact) 21.dp else 26.dp))
                 PadTitle(padName, compact)
-                PadDetail(detail, armed, playing)
+                if (!terse) PadDetail(detail, armed, playing)
             }
         } else {
             Row(

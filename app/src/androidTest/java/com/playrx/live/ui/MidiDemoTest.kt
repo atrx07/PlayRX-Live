@@ -7,6 +7,8 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import com.playrx.live.MainActivity
 import com.playrx.live.audio.*
@@ -102,11 +104,19 @@ class MidiDemoTest {
             receiver.send(notes, 0, notes.size, System.nanoTime())
             ui.waitForIdle()
         }
+        ui.onNodeWithContentDescription("Edit").performClick()
+        ui.onNodeWithText("Expand").performClick()
+        ui.onNodeWithText("Done").performClick()
+        ui.onNodeWithText("Playback").performClick()
+        ui.onNodeWithText("Quantize").assertIsDisplayed()
+        ui.onNodeWithText("Harmony").performClick()
         checkPitch(root, 261.63)
         chord(48)
         checkPitch(261.63, root)
+        ui.onNodeWithText("+2 st").assertIsDisplayed()
         chord(50)
         checkPitch(293.66, 261.63)
+        ui.onNodeWithText("+4 st").assertIsDisplayed()
         assertEquals(setOf(0), playback.activeLoopPads())
     }
 }

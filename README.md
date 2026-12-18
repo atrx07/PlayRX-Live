@@ -17,9 +17,18 @@ Use **Menu → Scenes** to capture a sequence and the currently playing loops as
 
 ## Read the pads and counters
 
-Blank projects label each column by color, then number its rows from 1 to 6. The columns are R (red), O (orange), Y (yellow), G (green), C (cyan), P (pink), V (violet) and B (blue). Tap the pencil, select a pad and choose **Rename**. Apply an empty name to restore its default. Saving the project keeps these labels, including on pads with no imported sample. Existing projects and the two starter sets retain their instrument names.
+Blank projects label each column by color, then number its rows from 1 to 6. The columns are R (red), O (orange), Y (yellow), G (green), C (cyan), P (pink), V (violet) and B (blue). Open **Edit**, select a pad and tap the pencil beside its name. Apply an empty name to restore its default. Saving the project keeps these labels, including on pads with no imported sample. Existing projects and the two starter sets retain their instrument names.
 
 A playing pad's ring follows its own sample, including its trim and time stretch. The number counts beats within that sample. **LOOP** tracks the longest active loop, **SEQ** follows the selected pattern, **DRUM** counts the four beats of the bar and **SONG** counts bars through the arrangement. Without an active loop, **LOOP** follows the bar.
+
+## Edit a pad
+
+Open **Edit** with the pencil on the tool rail. On a wide landscape screen, tap pads in **Select** mode to move between them without triggering sounds. Tap **Select** to switch to **Play** for live triggering. On any screen, tap the pad name to choose another pad. The editor stays on the same tab.
+
+- **Waveform** lets you drag the edges to trim a sample, set fades, replace it or unload it. **Expand** gives you a larger waveform. **Preview** plays the edited sound once without launching a loop.
+- **Playback** sets Loop, One-shot or Gate. Choose the launch boundary for loops or the repeat count for other modes. Time stretch, reverse, grid cutting and bar fitting live here.
+- **Sound** has gain, pan, transpose and the low-pass filter. Pad level, mute and solo work on built-in sounds too. Double-tap a slider to reset it.
+- **Harmony** shows the source key, MIDI chord, total pitch shift and output key. A held chord is the last recognized chord after you release the keys. Enable **Follow MIDI** for the pad and global chord following to track the keyboard. Detect or correct the source key and BPM here. Those two values apply to all pads using that sample.
 
 ## Decisions (locked 2026-10-31)
 

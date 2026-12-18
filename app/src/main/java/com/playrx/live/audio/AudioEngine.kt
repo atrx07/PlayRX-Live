@@ -249,6 +249,8 @@ object SampleBank {
     }
 }
 
+data class PadTuning(val chord: String?, val semitones: Int, val outputKey: Int?)
+
 class PlaybackEngine : MidiEngine.TimingTarget {
     // Playback mutations and rendering share the engine monitor. Each block
     // observes one state, and AudioTrack writes and sample processing stay outside it.
@@ -578,6 +580,16 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         val buffer = importedSampleFor(pad) ?: Pcm(sample(pad))
         pending.add(Voice(buffer, 0, 1f, pad))
     }
+    // Editor previews use their own one-shot voice. Do not toggle live pads,
+    // start the transport or record a note in the sequence or arrangement.
+    @Synchronized
+    fun previewPad(pad: Int?) {
+        voices.removeAll { it.preview }
+        if (pad == null || pad !in 0 until SampleBank.PAD_COUNT) return
+        val audio = importedSampleFor(pad) ?: Pcm(sample(pad))
+        voices.add(Voice(audio, 0, 1f, pad, preview = true))
+    }
+
     private val activeLoops = mutableSetOf<Int>()
     // Loop pads tapped while the transport is running, waiting for
     // their quantize boundary (default: next bar). They are NOT in
@@ -785,6 +797,28 @@ class PlaybackEngine : MidiEngine.TimingTarget {
     internal fun loadedSource(info: SampleInfo): Pcm? = importedPads.values.firstOrNull {
         it.info.id == info.id && it.info.fileName == info.fileName
     }?.raw
+
+    /** Actual playback length after trim, repeat, pitch and stretch. */
+    fun renderedBeats(pad: Int): Float? =
+        importedPads[pad]?.let { it.rendered.size.toFloat() / SampleBank.SAMPLE_RATE * bpm / 60f }
+
+    private fun liveShift(root: Int?, base: Int?, pad: ImportedPad?): Int =
+        if (root != null && base != null && pad?.followsChordRoot == true)
+            (root - base + 6).mod(12) - 6 else 0
+
+    private fun renderedBase(pad: ImportedPad): Int? =
+        if (pad.assignment.followProjectKey && pad.info.category.followsProjectKey)
+            projectKeyMidi ?: pad.info.originalKeyMidi else pad.info.originalKeyMidi
+
+    /** Pitch of a fresh trigger. MIDI keeps the last recognized root after key release. */
+    fun padTuning(pad: Int): PadTuning? {
+        val sample = importedPads[pad] ?: return null
+        val chord = lastChord
+        val base = renderedBase(sample)
+        val shift = liveShift(chord?.rootPitchClass.takeIf { followLiveChords }, base, sample)
+        val total = SampleEngine.totalTransposeSemitones(sample.assignment, sample.info, projectKeyMidi) + shift
+        return PadTuning(chord?.name, total, sample.info.originalKeyMidi?.let { (it + total).mod(12) })
+    }
 
     fun importedSampleName(pad: Int): String? = importedPads[pad]?.info?.name
     fun importedSampleInfo(pad: Int): SampleInfo? = importedPads[pad]?.info
@@ -1242,14 +1276,12 @@ class PlaybackEngine : MidiEngine.TimingTarget {
          * Per-step Duration in the sequencer. */
         val maxFrames: Int = -1,
         var launchBeat: Double = 0.0,
+        val preview: Boolean = false,
     ) {
         // Keep the source tuning of held notes even when a clock update
         // replaces the render used by future hits on this pad.
         val importedSource = importedPads[sourcePad]?.takeIf { it.rendered === sample }
-        val baseKey = importedSource?.let {
-            if (it.assignment.followProjectKey && it.info.category.followsProjectKey)
-                projectKeyMidi ?: it.info.originalKeyMidi else it.info.originalKeyMidi
-        }
+        val baseKey = importedSource?.let(::renderedBase)
         var pitch: LiveSamplePitch? = null
     }
 
@@ -1277,9 +1309,11 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         out.sequence = totalBeats - sequenceStartBar * 4.0
         out.duration.fill(0f)
         out.longestLoop = -1
+        out.previewPad = null
         val beatsPerFrame = bpm / (60f * SampleBank.SAMPLE_RATE)
         for (voice in voices) {
             val pad = voice.sourcePad
+            if (voice.preview) out.previewPad = pad
             if (pad !in out.duration.indices || (!voice.transportLocked && pad in activeLoops)) continue
             val frames = if (voice.maxFrames > 0) minOf(voice.maxFrames, voice.sample.size) else voice.sample.size
             if (frames > 0) {
@@ -1780,11 +1814,8 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         for (voice in voices) {
             val imported = importedPads[voice.sourcePad]
             val source = voice.importedSource
-            val base = voice.baseKey
-            val shift = if (root != null && base != null && source != null && imported != null &&
-                source.info.id == imported.info.id && imported.followsChordRoot) {
-                (root - base + 6).mod(12) - 6
-            } else 0
+            val shift = if (source != null && source.info.id == imported?.info?.id)
+                liveShift(root, voice.baseKey, imported) else 0
             if (shift != 0 && voice.pitch == null) voice.pitch = LiveSamplePitch(voice.sample, voice.transportLocked)
             voice.pitch?.let {
                 it.semitones = shift

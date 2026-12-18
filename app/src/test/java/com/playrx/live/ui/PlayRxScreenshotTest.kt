@@ -4,6 +4,7 @@ import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.android.resources.ScreenOrientation
 import com.playrx.live.audio.PadNames
+import com.playrx.live.audio.PadTuning
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleCategory
@@ -111,10 +112,16 @@ private fun editState(): PlayRxState {
         chordText = "C major",
         midiStatus = "PSR-SX700 connected via USB",
         selectedPanel = "EDIT",
-        selectedPadSampleName = "CS-FDB-80-Drum Loop 01.wav",
-        padNames = PadNames().rename(0, "Percussion break"),
+        editPattern = true,
+        selectedPadSampleName = "Sunset Keys 80.wav",
+        padNames = PadNames().rename(0, "Sunset Keys"),
         padPlayModes = mapOf(0 to PlayMode.LOOP),
         samplePlayMode = "LOOP",
+        editorInfo = SampleInfo("keys", "Sunset Keys 80.wav", "keys.wav", 48000, 2, 360000, 80f, 10, SampleCategory.MELODY),
+        renderedBeats = 8f,
+        followLiveChords = true,
+        sampleFollowsChord = true,
+        padTuning = PadTuning("C major", 2, 0),
         sampleTranspose = 0,
         sampleSnapToTempo = true,
         sampleOriginalBpm = 80f,
@@ -126,7 +133,7 @@ private fun editState(): PlayRxState {
         sampleRepeat = 1,
         sampleTrimStart = 0.1f,
         sampleTrimEnd = 0.9f,
-        samplePeaks = List(64) { i -> (0.35f + 0.6f * kotlin.math.abs(kotlin.math.sin(i * 0.35).toFloat())).coerceIn(0f, 1f) },
+        samplePeaks = List(768) { i -> (1f - i % 96 / 112f) * (.4f + .6f * kotlin.math.abs(kotlin.math.sin(i * 1.67).toFloat())) },
     )
 }
 
@@ -359,6 +366,18 @@ class PhoneLandscapeScreenshotTest {
 
     @Test fun mixerEq() {
         paparazzi.snapshot { PlayRxScreen(mixerEqState(), isLandscape = true) }
+    }
+
+    @Test fun editPlayback() {
+        paparazzi.snapshot { PlayRxScreen(editState().copy(editorTab = EditorTab.PLAYBACK), isLandscape = true) }
+    }
+
+    @Test fun editSound() {
+        paparazzi.snapshot { PlayRxScreen(editState().copy(editorTab = EditorTab.SOUND), isLandscape = true) }
+    }
+
+    @Test fun editHarmony() {
+        paparazzi.snapshot { PlayRxScreen(editState().copy(editorTab = EditorTab.HARMONY), isLandscape = true) }
     }
 
     @Test fun editComplete() {
