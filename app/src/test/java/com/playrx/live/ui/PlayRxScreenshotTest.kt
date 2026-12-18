@@ -14,6 +14,8 @@ import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleCategory
 import com.playrx.live.audio.SampleInfo
+import com.playrx.live.audio.SampleFolder
+import com.playrx.live.audio.SampleClipboard
 import org.junit.Rule
 import org.junit.Test
 
@@ -153,7 +155,9 @@ private fun samplesState(): PlayRxState {
             SampleInfo("melody", "Melody Loop.wav", "melody.wav", 44100, 2, 132300, 80f, 10, SampleCategory.MELODY),
             SampleInfo("bass", "Bass Loop.wav", "bass.wav", 44100, 2, 132300, 80f, 10, SampleCategory.BASS),
             SampleInfo("kick", "Kick One-Shot.wav", "kick.wav", 44100, 1, 8000, null, null, SampleCategory.DRUM),
-        ),
+        ).map { it.copy(folderId = "show") },
+        sampleFolders = listOf(SampleFolder("show", "Live set"), SampleFolder("fills", "Fills", "show")),
+        sampleFolder = "show",
         samplesSearch = "loop",
         samplesCategory = "All",
     )
@@ -338,6 +342,16 @@ class PhonePortraitScreenshotTest {
     @Test fun samplesSearch() {
         paparazzi.snapshot { PlayRxScreen(samplesState(), isLandscape = false) }
     }
+
+    @Test fun samplesBrowser() {
+        paparazzi.snapshot { PlayRxScreen(samplesState().copy(samplesSearch = "", audioPreviewId = "bass"), isLandscape = false) }
+    }
+
+    @Test fun samplesPaste() {
+        val state = samplesState().copy(samplesSearch = "", sampleFolder = "fills",
+            sampleClipboard = SampleClipboard(setOf("kick", "bass"), cut = true))
+        paparazzi.snapshot { PlayRxScreen(state, isLandscape = false) }
+    }
 }
 
 class PhoneLandscapeScreenshotTest {
@@ -415,6 +429,16 @@ class PhoneLandscapeScreenshotTest {
 
     @Test fun samplesSearch() {
         paparazzi.snapshot { PlayRxScreen(samplesState(), isLandscape = true) }
+    }
+
+    @Test fun samplesBrowser() {
+        paparazzi.snapshot { PlayRxScreen(samplesState().copy(samplesSearch = "", audioPreviewId = "bass"), isLandscape = true) }
+    }
+
+    @Test fun samplesPaste() {
+        val state = samplesState().copy(samplesSearch = "", sampleFolder = "fills",
+            sampleClipboard = SampleClipboard(setOf("kick", "bass"), cut = true))
+        paparazzi.snapshot { PlayRxScreen(state, isLandscape = true) }
     }
 }
 

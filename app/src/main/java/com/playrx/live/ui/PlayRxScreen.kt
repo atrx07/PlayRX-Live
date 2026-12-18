@@ -566,7 +566,6 @@ internal fun BottomPanel(state: PlayRxState, actions: PlayRxActions, modifier: M
             "FX" -> {
                 FxPanel(state, actions)
             }
-            "SAMPLES" -> SamplesPanel(state, actions)
             else -> {
                 // MIXER: inner tabs Volumes / Eq Filter (2026-11-02
                 // Volumes; 2026-11-08 Eq Filter = per-column one-pole

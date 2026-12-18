@@ -75,6 +75,7 @@ data class SampleInfo(
     val originalKeyMidi: Int?,
     val category: SampleCategory,
     val originalKeyMode: KeyMode? = null,
+    val folderId: String = "",
 ) {
     val durationSeconds: Float
         get() = if (sampleRate > 0) frames.toFloat() / sampleRate else 0f
@@ -1050,7 +1051,7 @@ object SampleEngine {
         .replace("\\", "\\\\").replace("\"", "\\\"")
         .replace("\n", "\\n").replace("\r", "\\r")
 
-    fun manifestToJson(samples: List<SampleInfo>): String {
+    fun manifestToJson(samples: List<SampleInfo>, folders: List<SampleFolder> = emptyList()): String {
         val sb = StringBuilder()
         sb.append("[")
         samples.forEachIndexed { idx, s ->
@@ -1064,38 +1065,40 @@ object SampleEngine {
             sb.append("\"frames\":${s.frames},")
             sb.append("\"originalBpm\":${s.originalBpm?.toString() ?: "null"},")
             sb.append("\"originalKeyMidi\":${s.originalKeyMidi?.toString() ?: "null"},")
+            if (s.folderId.isNotEmpty()) sb.append("\"folderId\":\"${esc(s.folderId)}\",")
             s.originalKeyMode?.let { sb.append("\"originalKeyMode\":\"${it.name}\",") }
             sb.append("\"category\":\"${s.category.name}\"")
             sb.append("}")
+        }
+        folders.forEachIndexed { idx, folder ->
+            if (idx > 0 || samples.isNotEmpty()) sb.append(",")
+            sb.append("{\"id\":\"${esc(folder.id)}\",\"name\":\"${esc(folder.name)}\",")
+            sb.append("\"parentId\":\"${esc(folder.parentId)}\"}")
         }
         sb.append("]")
         return sb.toString()
     }
 
+    // These patterns are shared by every entry, including large batch imports.
+    private val stringFields = listOf("id", "name", "fileName", "folderId", "parentId", "category", "originalKeyMode")
+        .associateWith { Regex("\"$it\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"") }
+    private val intFields = listOf("sampleRate", "channels", "frames", "originalKeyMidi")
+        .associateWith { Regex("\"$it\"\\s*:\\s*(-?\\d+)") }
+    private val bpmField = Regex("\"originalBpm\"\\s*:\\s*(-?[0-9.]+)")
+
     private fun jsonString(obj: String, key: String): String? {
-        val pat = "\"$key\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""
-        val m = Regex(pat).find(obj) ?: return null
+        val m = stringFields.getValue(key).find(obj) ?: return null
         return m.groupValues[1].replace("\\\"", "\"").replace("\\\\", "\\")
     }
 
-    private fun jsonInt(obj: String, key: String): Int? {
-        val m = Regex("\"$key\"\\s*:\\s*(-?\\d+)").find(obj) ?: return null
-        return m.groupValues[1].toIntOrNull()
-    }
-
-    private fun jsonFloatOrNull(obj: String, key: String): Float? {
-        if (Regex("\"$key\"\\s*:\\s*null").containsMatchIn(obj)) return null
-        val m = Regex("\"$key\"\\s*:\\s*(-?[0-9.]+)").find(obj) ?: return null
-        return m.groupValues[1].toFloatOrNull()
-    }
-
-    private fun jsonIntOrNull(obj: String, key: String): Int? {
-        if (Regex("\"$key\"\\s*:\\s*null").containsMatchIn(obj)) return null
-        return jsonInt(obj, key)
-    }
+    private fun jsonInt(obj: String, key: String): Int? =
+        intFields.getValue(key).find(obj)?.groupValues?.get(1)?.toIntOrNull()
 
     /** Parses what [manifestToJson] wrote. Malformed entries are skipped. */
-    fun manifestFromJson(json: String): List<SampleInfo> {
+    fun manifestFromJson(json: String): List<SampleInfo> = libraryFromJson(json).samples
+
+    internal fun libraryFromJson(json: String): SampleLibrary {
+        val folders = mutableListOf<SampleFolder>()
         val out = mutableListOf<SampleInfo>()
         var depth = 0
         var start = -1
@@ -1120,6 +1123,11 @@ object SampleEngine {
                         val obj = json.substring(start, i + 1)
                         val id = jsonString(obj, "id") ?: continue
                         val name = jsonString(obj, "name") ?: continue
+                        val parent = jsonString(obj, "parentId")
+                        if (parent != null) {
+                            folders.add(SampleFolder(id, name, parent))
+                            continue
+                        }
                         val fileName = jsonString(obj, "fileName") ?: continue
                         val sr = jsonInt(obj, "sampleRate") ?: continue
                         val ch = jsonInt(obj, "channels") ?: continue
@@ -1129,10 +1137,11 @@ object SampleEngine {
                         out.add(
                             SampleInfo(
                                 id, name, fileName, sr, ch, frames,
-                                jsonFloatOrNull(obj, "originalBpm"),
-                                jsonIntOrNull(obj, "originalKeyMidi"),
+                                bpmField.find(obj)?.groupValues?.get(1)?.toFloatOrNull(),
+                                jsonInt(obj, "originalKeyMidi"),
                                 cat,
                                 KeyMode.entries.firstOrNull { it.name == jsonString(obj, "originalKeyMode") },
+                                jsonString(obj, "folderId").orEmpty(),
                             )
                         )
                         start = -1
@@ -1140,7 +1149,7 @@ object SampleEngine {
                 }
             }
         }
-        return out
+        return SampleLibrary(out, folders)
     }
 
     /** Sine test tone, for unit tests and for a silent-free fallback. */

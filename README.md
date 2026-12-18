@@ -23,6 +23,12 @@ Choose **USB return** for a keyboard that sends its own performance and PlayRX b
 
 Tap **Auto calibrate** and allow audio capture. Keep the rhythm steady for both passes. PlayRX temporarily plays only test clicks, then saves the correction if the second measurement confirms it. Use **Test click**, the slider or the 1 ms buttons to fine-tune by ear. Negative values advance PlayRX. **Reset** clears the correction for this output. See [keyboard setup](docs/PSR-SX.md#sync-calibration) for routing and troubleshooting.
 
+## Organize samples
+
+Open **Samples → ⋮ → New folder**. Tap the folder, then choose **⋮ → Import samples** and select one or more audio files in the Android picker. The batch goes into the folder you started from. Use the play icon to audition a file or tap its name to review the BPM and key and assign it to the selected pad. Search looks across the whole library.
+
+Long-press an item or choose **⋮ → Select** for a group. Choose **Copy** or **Cut**, navigate using the folder path, then tap **Paste here**. Copying a folder duplicates its audio and uses extra storage. Moving and renaming preserve pad links. Deleting from PlayRX can leave samples missing in saved projects. Your original files stay on your device.
+
 ## Read the pads and counters
 
 Blank projects label each column by color, then number its rows from 1 to 6. The columns are R (red), O (orange), Y (yellow), G (green), C (cyan), P (pink), V (violet) and B (blue). Open **Edit**, select a pad and tap the pencil beside its name. Apply an empty name to restore its default. Saving the project keeps these labels, including on pads with no imported sample. Existing projects and the two starter sets retain their instrument names.

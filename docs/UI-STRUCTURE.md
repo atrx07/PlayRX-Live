@@ -47,14 +47,11 @@ the grid and hid Edit/Mixer below the fold. Never restore it.
   (`docs/FX.md`): tempo-synced delay (divisions, mix, feedback),
   beat repeat (1/16–2), XY pad (X = master filter, Y = delay
   mix), per-column delay sends. No reverb, no per-pad inserts.
-- **Samples / Collection** — folders/tags/packs, AI recommendations
-  for replacing a pad's sample. PlayRX built 2026-11-08: search
-  by name, category filter chips (Drum/Bass/Melody/Pad/Vox/FX),
-  and "Suggested for this pad" (same-category samples, Assign
-  straight from the suggestion). Folders/packs and AI
-  recommendations are not built. The collection is PlayRX's own
-  JSON manifest, loading WAV/OGG the user legally owns. Never
-  fetch or bundle a Remixlive pack, even for testing.
+- **Samples** — the library browser supports nested folders, multi-file
+  import, preview, assignment, search by name, category filtering,
+  selection, rename, copy, cut, paste and confirmed deletion. In wide
+  landscape layouts the pad grid remains available for target selection.
+  The library is local to PlayRX. See [Sample storage](SAMPLE-ENGINE.md).
 
 ## Views
 

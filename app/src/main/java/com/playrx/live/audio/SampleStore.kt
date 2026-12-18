@@ -6,23 +6,7 @@ import android.provider.OpenableColumns
 import java.io.File
 import java.util.UUID
 
-/**
- * App-private sample library: files + manifest.
- *
- * - Files live in filesDir/samples/ (private, no storage permission
- *   needed for playback, and no sample is ever uploaded anywhere).
- * - The manifest is filesDir/samples/manifest.json, written by
- *   SampleEngine.manifestToJson and read by manifestFromJson.
- * - Import flow: SAF picker -> copy bytes -> WAV parse, or
- *   MediaCodec decode for OGG/MP3/AAC -> write a canonical WAV
- *   copy? No — v1 keeps the original bytes as copied, and stores
- *   the decoded PCM in memory only. On next launch, the manifest
- *   is re-read and each file is re-decoded (WAV fast, MediaCodec
- *   for the rest). That keeps the store simple and the manifest
- *   the single source of truth.
- * - Import stores BPM and key estimates when the audio supports them.
- *   Unknown source metadata stays unset until the user enters it.
- */
+/** Original bytes live under stable private filenames. The manifest owns all display paths. */
 object SampleStore {
     private const val DIR = "samples"
     private const val MANIFEST = "manifest.json"
@@ -33,31 +17,80 @@ object SampleStore {
         return d
     }
 
-    fun loadManifest(context: Context): List<SampleInfo> {
-        val f = File(dir(context), MANIFEST)
-        if (!f.exists()) return emptyList()
-        return runCatching { SampleEngine.manifestFromJson(f.readText()) }.getOrDefault(emptyList())
+    private fun read(context: Context): SampleLibrary {
+        val file = File(dir(context), MANIFEST)
+        return if (file.exists()) SampleEngine.libraryFromJson(file.readText()) else SampleLibrary()
     }
 
-    private fun saveManifest(context: Context, samples: List<SampleInfo>): Boolean =
-        writeAtomically(File(dir(context), MANIFEST)) { it.writeText(SampleEngine.manifestToJson(samples)) }
+    internal fun loadLibrary(context: Context): SampleLibrary =
+        runCatching { read(context) }.getOrDefault(SampleLibrary())
+
+    private fun save(context: Context, library: SampleLibrary): Boolean =
+        writeAtomically(File(dir(context), MANIFEST)) {
+            it.writeText(SampleEngine.manifestToJson(library.samples, library.folders))
+        }
 
     fun sampleFile(context: Context, info: SampleInfo): File = File(dir(context), info.fileName)
 
-    /** Delete the app's copy of the sample and its manifest entry. */
     @Synchronized
-    fun deleteSample(context: Context, info: SampleInfo): Boolean {
-        if (!saveManifest(context, loadManifest(context).filter { it.id != info.id })) return false
-        sampleFile(context, info).delete()
-        return true
+    internal fun edit(context: Context, change: LibraryEdit): SampleLibrary {
+        val before = read(context)
+        val created = mutableListOf<File>()
+        val after = try {
+            val library = before.edit(change) { source, target ->
+                val file = sampleFile(context, target)
+                check(writeAtomically(file) { sampleFile(context, source).copyTo(it, overwrite = true) })
+                created.add(file)
+            }
+            check(save(context, library))
+            library
+        } catch (e: Exception) {
+            created.forEach { it.delete() }
+            throw e
+        }
+        if (change is LibraryEdit.Delete) {
+            val kept = after.samples.mapTo(hashSetOf()) { it.fileName }
+            before.samples.filterNot { it.fileName in kept }.forEach { sampleFile(context, it).delete() }
+        }
+        return after
     }
 
     @Synchronized
-    fun updateSampleInfo(context: Context, updated: SampleInfo): Boolean =
-        saveManifest(context, loadManifest(context).map { if (it.id == updated.id) updated else it })
+    fun updateSampleInfo(context: Context, updated: SampleInfo): Boolean = runCatching {
+        val library = read(context)
+        if (library.samples.none { it.id == updated.id }) return false
+        save(context, library.copy(samples = library.samples.map {
+            if (it.id == updated.id) updated.copy(name = it.name, folderId = it.folderId) else it
+        }))
+    }.getOrDefault(false)
 
-    /** Decode, analyze and add the original file to the private library. */
-    fun importUri(context: Context, uri: Uri, category: SampleCategory): SampleInfo? {
+    /** Analyze one file at a time. Keep only metadata until the batch is published. */
+    internal fun importUris(
+        context: Context, uris: List<Uri>, category: SampleCategory, folderId: String,
+        progress: (Int) -> Unit,
+    ): Pair<SampleLibrary, List<SampleInfo>> {
+        val staged = mutableListOf<SampleInfo>()
+        var committed = false
+        try {
+            uris.forEachIndexed { index, uri ->
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                progress(index + 1)
+                runCatching { prepare(context, uri, category, folderId) }.getOrNull()?.let(staged::add)
+            }
+            synchronized(this) {
+                val library = read(context)
+                val imported = library.forImport(staged, folderId)
+                val result = library.copy(samples = library.samples + imported)
+                if (imported.isNotEmpty()) check(save(context, result))
+                committed = true
+                return result to imported
+            }
+        } finally {
+            if (!committed) staged.forEach { sampleFile(context, it).delete() }
+        }
+    }
+
+    private fun prepare(context: Context, uri: Uri, category: SampleCategory, folderId: String): SampleInfo? {
         val bytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull() ?: return null
@@ -87,22 +120,18 @@ object SampleStore {
             originalBpm = metadata.bpm,
             originalKeyMidi = metadata.key?.pitchClass,
             category = category,
+            folderId = folderId,
             originalKeyMode = metadata.key?.mode,
         )
         val file = sampleFile(context, info)
         if (!writeAtomically(file) { it.writeBytes(bytes) }) return null
-        synchronized(this) {
-            if (!saveManifest(context, loadManifest(context) + info)) {
-                file.delete()
-                return null
-            }
-        }
         return info
     }
 
     @Synchronized
     internal fun installNightDrive(context: Context): List<SampleInfo> {
-        val library = loadManifest(context).associateBy { it.id }.toMutableMap()
+        val current = read(context)
+        val library = current.samples.associateBy { it.id }.toMutableMap()
         for (clip in NightDriveDemo.clips) {
             val info = clip.info
             val file = sampleFile(context, info)
@@ -116,7 +145,7 @@ object SampleStore {
             library.putIfAbsent(info.id, info)
         }
         val samples = library.values.toList()
-        check(saveManifest(context, samples))
+        check(save(context, current.copy(samples = samples)))
         return samples
     }
 

@@ -1,6 +1,7 @@
 package com.playrx.live
 
 import android.content.Intent
+import android.net.Uri
 import android.media.MediaPlayer
 import android.content.res.Configuration
 import android.os.Bundle
@@ -28,6 +29,9 @@ import com.playrx.live.audio.ProjectFile
 import com.playrx.live.audio.ProjectStore
 import com.playrx.live.audio.RecordMode
 import com.playrx.live.audio.SampleBank
+import com.playrx.live.audio.LibraryEdit
+import com.playrx.live.audio.SampleClipboard
+import com.playrx.live.audio.SampleLibrary
 import com.playrx.live.audio.SampleInfo
 import com.playrx.live.audio.SampleStore
 import com.playrx.live.audio.SongBounce
@@ -54,28 +58,88 @@ import com.playrx.live.ui.PlayRxState
 class MainActivity : ComponentActivity() {
 
     private val importPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) importSamples(listOf(uri), assign = true)
+    }
+    private val libraryPicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) importSamples(uris.distinct(), assign = false)
+    }
+
+    private fun importSamples(uris: List<Uri>, assign: Boolean) {
         val targetPad = importTargetPad
-        if (uri == null) return@registerForActivityResult
+        val folder = importFolder
+        val category = SampleStore.categoryForColumn(SampleBank.columnOf(targetPad))
         sampleImportInProgress = true
         sampleImportError = null
         sampleImportMessage = null
-        Thread({
-            val info = runCatching {
-                SampleStore.importUri(
-                    applicationContext, uri, SampleStore.categoryForColumn(SampleBank.columnOf(targetPad)),
-                )
+        libraryWorker.execute {
+            val result = runCatching {
+                SampleStore.importUris(applicationContext, uris, category, folder) { index ->
+                    mainHandler.post { sampleImportMessage = "Importing $index of ${uris.size}…" }
+                }
             }.getOrNull()
             mainHandler.post {
                 if (isDestroyed) return@post
                 sampleImportInProgress = false
-                if (info == null) {
-                    sampleImportError = "Could not import audio. Choose a WAV, OGG, MP3 or AAC file."
-                } else {
-                    sampleList = SampleStore.loadManifest(this)
-                    openSampleSetup(info.id, targetPad)
+                sampleImportMessage = null
+                if (result == null) {
+                    sampleImportError = "Import failed. Check the folder and available storage."
+                    return@post
+                }
+                sampleLibrary = result.first
+                val count = result.second.size
+                when {
+                    count == 0 -> sampleImportError = "Could not import audio. Check the files and available storage."
+                    assign -> openSampleSetup(result.second.first().id, targetPad)
+                    count < uris.size -> sampleImportError = "Imported $count of ${uris.size}. ${uris.size - count} failed."
+                    else -> sampleImportMessage = "Imported $count · Tap a sample to assign"
                 }
             }
-        }, "playrx-import").start()
+        }
+    }
+
+    private fun browseFolder(id: String) {
+        sampleFolder = id
+        samplesSearch = ""
+        samplesCategory = "All"
+        if (!sampleImportInProgress) {
+            sampleImportMessage = null
+            sampleImportError = null
+        }
+    }
+
+    private fun editLibrary(change: LibraryEdit) {
+        if (sampleImportInProgress || sampleAssignInProgress) return
+        if (change is LibraryEdit.Delete) clearProjectQueue()
+        sampleImportInProgress = true
+        sampleImportMessage = if (change is LibraryEdit.Paste && !change.clipboard.cut) "Copying…" else "Saving…"
+        sampleImportError = null
+        libraryWorker.execute {
+            val result = runCatching { SampleStore.edit(applicationContext, change) }
+            mainHandler.post {
+                if (isDestroyed) return@post
+                sampleImportInProgress = false
+                sampleImportMessage = null
+                val library = result.getOrElse {
+                    sampleImportError = if (it is IllegalArgumentException) it.message else "Could not save changes. Check storage."
+                    return@post
+                }
+                if (change is LibraryEdit.Delete) {
+                    val removed = sampleLibrary.subtree(change.ids)
+                    if (audioPreviewId in removed) stopAudioPreview()
+                    if (sampleClipboard?.ids?.any { it in removed } == true) sampleClipboard = null
+                    val affected = engine.importedPadAssignments().values.map { it.first }.toSet().intersect(removed)
+                    if (affected.isNotEmpty()) {
+                        affected.forEach(engine::clearImportedSamplesById)
+                        sampleVersion++
+                        loopStatus = engine.loopStatus()
+                        if (engine.importedSampleName(selectedPad) == null) sampleTempoDetectResult = null
+                    }
+                }
+                sampleLibrary = library
+                if (change is LibraryEdit.Paste) sampleClipboard = null
+                browseFolder(sampleFolder.takeIf { id -> library.folders.any { it.id == id } }.orEmpty())
+            }
+        }
     }
 
     private lateinit var midiEngine: MidiEngine
@@ -102,7 +166,11 @@ class MainActivity : ComponentActivity() {
     private var drumBank by mutableStateOf(0)
     private var drumKeys by mutableStateOf(false)
     private var projectKeyMidi by mutableStateOf(0)
-    private var sampleList by mutableStateOf(listOf<SampleInfo>())
+    private var sampleLibrary by mutableStateOf(SampleLibrary())
+    private val sampleList get() = sampleLibrary.samples
+    private var sampleFolder by mutableStateOf("")
+    private var sampleClipboard by mutableStateOf<SampleClipboard?>(null)
+    private var importFolder = ""
     private var sampleImportError by mutableStateOf<String?>(null)
     private var sampleImportMessage by mutableStateOf<String?>(null)
     private var sampleImportInProgress by mutableStateOf(false)
@@ -215,11 +283,15 @@ class MainActivity : ComponentActivity() {
         getPreferences(MODE_PRIVATE).edit().putBoolean("dismissed_first_pad_hint", true).apply()
     }
 
-    private fun launchSampleImport() {
+    private fun launchSampleImport(batch: Boolean = false) {
         if (sampleImportInProgress) return
         if (queuedProjectName != null || preparingProject) clearProjectQueue()
         importTargetPad = selectedPad
-        importPicker.launch("audio/*")
+        importFolder = if (batch) sampleFolder else ""
+        if (batch) {
+            browseFolder(importFolder)
+            libraryPicker.launch("audio/*")
+        } else importPicker.launch("audio/*")
     }
 
     private fun openSampleSetup(id: String, pad: Int) {
@@ -270,8 +342,8 @@ class MainActivity : ComponentActivity() {
             mainHandler.post {
                 if (isDestroyed) return@post
                 sampleAssignInProgress = false
-                sampleList = SampleStore.loadManifest(this)
                 if (success) {
+                    sampleLibrary = sampleLibrary.copy(samples = sampleList.map { if (it.id == info.id) updated else it })
                     selectedPad = assignment.pad
                     loopBank = assignment.pad / 16
                     drumBank = assignment.pad / 16
@@ -518,7 +590,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, "Could not open Night Drive", Toast.LENGTH_LONG).show()
                     return@post
                 }
-                sampleList = result.first
+                sampleLibrary = sampleLibrary.copy(samples = result.first)
                 tempoRequest?.cancel(false)
                 engine.loadPreparedProject(result.second)
                 engine.setSongEnabled(false)
@@ -738,6 +810,7 @@ class MainActivity : ComponentActivity() {
         val selectedSeq = engine.selectedSequence()
         val stepCell = if (selectedStep >= 0) engine.getStepCell(selectedPad, selectedStep)
             else com.playrx.live.audio.StepCell()
+        fun libraryName(pad: Int) = engine.importedSampleInfo(pad)?.let { sampleLibrary.byId[it.id]?.name ?: it.name }
         return PlayRxState(
             chordText = chordText,
             midiStatus = midiStatus,
@@ -823,7 +896,7 @@ class MainActivity : ComponentActivity() {
             meterRevision = meterRevision,
             padNames = padNames,
             padSampleNames = engine.importedPadIds().mapNotNull { pad ->
-                engine.importedSampleName(pad)?.let { pad to it }
+                libraryName(pad)?.let { pad to it }
             }.toMap(),
             selectedPad = selectedPad,
             editPattern = editPattern,
@@ -834,12 +907,15 @@ class MainActivity : ComponentActivity() {
             drumKeys = drumKeys,
             projectKeyMidi = projectKeyMidi,
             samples = sampleList,
+            sampleFolder = sampleFolder,
+            sampleFolders = sampleLibrary.folders,
+            sampleClipboard = sampleClipboard,
             sampleSetup = sampleSetup,
             sampleImportInProgress = sampleImportInProgress,
             sampleAssignInProgress = sampleAssignInProgress,
             sampleImportMessage = sampleImportMessage,
             audioPreviewId = audioPreviewId,
-            selectedPadSampleName = engine.importedSampleName(selectedPad),
+            selectedPadSampleName = libraryName(selectedPad),
             samplePlayMode = (engine.importedAssignment(selectedPad)?.playMode?.name ?: "LOOP"),
             sampleTranspose = engine.importedAssignment(selectedPad)?.transposeSemitones ?: 0,
             sampleFitLoopToBars = engine.importedAssignment(selectedPad)?.fitLoopToBars ?: false,
@@ -935,8 +1011,10 @@ class MainActivity : ComponentActivity() {
         if (updateKey && updated.originalKeyMidi != null && engine.importedAssignment(selectedPad)?.followChordRoot == null) {
             engine.setPadChordFollow(selectedPad, true)
         }
-        sampleList = sampleList.map { if (it.id == updated.id) updated.copy(category = it.category) else it }
-        SampleStore.updateSampleInfo(this, sampleList.firstOrNull { it.id == updated.id } ?: updated)
+        val original = sampleLibrary.byId[updated.id] ?: return
+        val info = updated.copy(category = original.category, name = original.name, folderId = original.folderId)
+        sampleLibrary = sampleLibrary.copy(samples = sampleList.map { if (it.id == updated.id) info else it })
+        libraryWorker.execute { SampleStore.updateSampleInfo(applicationContext, info) }
         sampleVersion++
     }
 
@@ -1119,7 +1197,7 @@ class MainActivity : ComponentActivity() {
             projectKeyMidi = key
             engine.setProjectKey(key)
         },
-        onImportSample = ::launchSampleImport,
+        onImportSample = { launchSampleImport() },
         onOpenSampleSetup = { id -> openSampleSetup(id, selectedPad) },
         onSampleSetupChange = { sampleSetup = it },
         onDismissSampleSetup = ::dismissSampleSetup,
@@ -1266,7 +1344,7 @@ class MainActivity : ComponentActivity() {
             sampleTempoDetectResult = null
             sampleVersion++
         },
-        onSampleReplace = ::launchSampleImport,
+        onSampleReplace = { launchSampleImport() },
         onPadPress = { pad ->
             dismissStartupCue()
             selectedPad = pad
@@ -1287,18 +1365,12 @@ class MainActivity : ComponentActivity() {
             showScenes = false
             showProjectSettings = !showProjectSettings
         },
-        onDeleteSample = { id ->
-            val info = sampleList.firstOrNull { it.id == id }
-            if (info != null && SampleStore.deleteSample(this, info)) {
-                if (audioPreviewId == id) stopAudioPreview()
-                if (engine.importedPadAssignments().values.any { it.first == id }) sampleVersion++
-                engine.clearImportedSamplesById(id)
-                sampleList = SampleStore.loadManifest(this)
-                loopStatus = engine.loopStatus()
-                if (engine.importedSampleName(selectedPad) == null) sampleTempoDetectResult = null
-            } else {
-                sampleImportError = "Could not delete that sample."
-            }
+        onLibraryEdit = ::editLibrary,
+        onLibraryImport = { launchSampleImport(batch = true) },
+        onBrowseFolder = ::browseFolder,
+        onSampleClipboard = {
+            sampleClipboard = it
+            browseFolder(sampleFolder)
         },
         onDefaultQuantize = { q -> defaultQuantizeBeats = q },
         onDefaultSnapToggle = { defaultSnapToTempo = !defaultSnapToTempo },
@@ -1585,7 +1657,10 @@ class MainActivity : ComponentActivity() {
         }
         engine.setProjectKey(projectKeyMidi)
         engine.setFollowLiveChords(followLiveChords)
-        sampleList = SampleStore.loadManifest(this)
+        sampleLibrary = SampleStore.loadLibrary(this)
+        importFolder = savedInstanceState?.getString("importFolder").orEmpty()
+        sampleFolder = savedInstanceState?.getString("sampleFolder").orEmpty()
+        if (savedInstanceState?.getBoolean("browsingSamples") == true) selectedPanel = "SAMPLES"
         engine.setTempo(bpm)
         engine.masterVolume = masterVolume
         engine.onStepChanged = { step ->
@@ -1649,6 +1724,9 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("importTargetPad", importTargetPad)
+        outState.putString("sampleFolder", sampleFolder)
+        outState.putString("importFolder", importFolder)
+        outState.putBoolean("browsingSamples", selectedPanel == "SAMPLES")
     }
 
     override fun onStop() {

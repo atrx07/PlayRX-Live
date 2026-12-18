@@ -7,6 +7,9 @@ import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.PlaybackMeters
 import com.playrx.live.audio.SampleBank
+import com.playrx.live.audio.LibraryEdit
+import com.playrx.live.audio.SampleClipboard
+import com.playrx.live.audio.SampleFolder
 import com.playrx.live.audio.SampleInfo
 
 /**
@@ -75,6 +78,9 @@ data class PlayRxState(
     /** Project key as a pitch class 0..11 (C=0). Drives key dynamics. */
     val projectKeyMidi: Int = 0,
     val samples: List<SampleInfo> = emptyList(),
+    val sampleFolders: List<SampleFolder> = emptyList(),
+    val sampleFolder: String = "",
+    val sampleClipboard: SampleClipboard? = null,
     /** Pending assignment, also used when replacing a sample from Edit. */
     val sampleSetup: PadSample? = null,
     val sampleImportInProgress: Boolean = false,
@@ -241,7 +247,10 @@ data class PlayRxActions(
     val onStepToggle: (Int, Int) -> Unit = { _, _ -> },
     val onProjectKeyChange: (Int) -> Unit = {},
     val onImportSample: () -> Unit = {},
-    val onDeleteSample: (String) -> Unit = {},
+    val onLibraryImport: () -> Unit = {},
+    val onLibraryEdit: (LibraryEdit) -> Unit = {},
+    val onBrowseFolder: (String) -> Unit = {},
+    val onSampleClipboard: (SampleClipboard?) -> Unit = {},
     val onOpenSampleSetup: (String) -> Unit = {},
     val onSampleSetupChange: (PadSample) -> Unit = {},
     val onDismissSampleSetup: () -> Unit = {},

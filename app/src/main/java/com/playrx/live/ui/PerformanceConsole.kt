@@ -519,6 +519,10 @@ private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, 
     Column(
         modifier = modifier.fillMaxHeight().fillMaxWidth().clip(ControlShape).background(DarkPanel),
     ) {
+        if (panel == "SAMPLES") {
+            SamplesPanel(state, actions)
+            return@Column
+        }
         if (panel == "EDIT") {
             PadEditor(state, actions, showGridMode)
             return@Column
@@ -535,16 +539,10 @@ private fun ToolPane(state: PlayRxState, actions: PlayRxActions, panel: String, 
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (panel == "SAMPLES") {
-                PadSelector(state, state.selectedPad, prefix = "Pad: ", onSelect = actions.onPadSelect)
-            }
             ConsoleButton("Close") { actions.onPanelSelect(null) }
         }
         HorizontalDivider(color = DarkTab)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            if (panel == "SAMPLES") {
-                Box(Modifier.padding(horizontal = 12.dp)) { SampleImportFeedback(state) }
-            }
             BottomPanel(state, actions, Modifier.fillMaxWidth())
         }
     }

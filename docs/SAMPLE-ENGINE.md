@@ -10,22 +10,16 @@ artwork is bundled, downloaded, or copied, even for testing.
 
 ## Import flow
 
-1. SAMPLES panel > **Import sample…** opens the Android file
-   picker (`audio/*`).
-2. The file is copied into app-private `filesDir/samples/` and
-   recorded in `filesDir/samples/manifest.json` (SampleEngine's
-   manual JSON — no Gson dependency).
-3. WAV (PCM 16/24/32, float32, mono-mixed) is parsed in pure
-   Kotlin (SampleEngine.parseWav). OGG/MP3/AAC fall back to
-   Android MediaExtractor + MediaCodec (SampleDecoder.kt).
-   A file that decodes neither way is rejected with an error
-   in the SAMPLES panel, not a crash, and its copy is deleted.
-4. SAMPLES panel lists the collection. **Assign** puts the
-   sample on the currently selected pad.
-5. Original BPM and original key default to the project BPM/key
-   at import time, so tempo snap starts at 1.0x and key dynamics
-   start at 0 semitones. Edit those defaults in a future pass;
-   per-pad transpose is live now.
+1. **Samples → ⋮ → Import samples** opens Android's multi-file audio picker. The activity captures the current folder ID and pad category before launch and restores both after activity recreation. **Edit → Import** and **Replace** retain the single-file shortcut to pad setup.
+2. A worker processes one file at a time. WAV uses the Kotlin parser. Other supported formats use Android MediaExtractor and MediaCodec. PlayRX estimates BPM and key when possible. A failed file does not discard successful imports.
+3. PlayRX stages original bytes in private storage and publishes the successful entries together in an atomic manifest update. A missing destination or a failed manifest write discards the staged files.
+4. Tap play to audition a sample or tap the row to confirm the tempo, key and pad assignment.
+
+## Library storage
+
+Each file in `filesDir/samples/` has a stable filename. The manifest array includes folder records with `id`, `name` and `parentId`. A sample without a `folderId` belongs to the root, so existing libraries open without rewriting the audio.
+
+Cut only stages IDs. Paste updates the selected entries' parent IDs. Copy creates new IDs and independent audio files for the entire subtree. Same-name imports and pastes use numbered suffixes. Deletion removes entries from the manifest before removing private audio files. A saved project still refers to the original sample ID after that ID is deleted.
 
 ## Advanced engine (SampleEngine.kt, pure Kotlin, unit-tested)
 

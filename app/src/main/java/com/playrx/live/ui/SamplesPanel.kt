@@ -1,6 +1,5 @@
 package com.playrx.live.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,7 +19,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import com.playrx.live.audio.PadSample
 import com.playrx.live.audio.PlayMode
 import com.playrx.live.audio.SampleBank
-import com.playrx.live.audio.SampleCategory
 import com.playrx.live.audio.SampleInfo
 import com.playrx.live.audio.SampleStore
 
@@ -60,7 +57,7 @@ internal fun SampleImportFeedback(state: PlayRxState) {
     if (state.sampleSetup != null) return
     val error = state.sampleImportError
     val message = when {
-        state.sampleImportInProgress -> "Analyzing audio…"
+        state.sampleImportInProgress -> state.sampleImportMessage ?: "Analyzing audio…"
         error != null -> error
         else -> state.sampleImportMessage
     }
@@ -69,63 +66,6 @@ internal fun SampleImportFeedback(state: PlayRxState) {
             message, style = MaterialTheme.typography.bodySmall,
             color = if (error == null) PlayingTeal else MaterialTheme.colorScheme.error,
         )
-    }
-}
-
-@Composable
-internal fun SamplesPanel(state: PlayRxState, actions: PlayRxActions) {
-    Button(onClick = actions.onImportSample, enabled = !state.sampleImportInProgress) {
-        Text("Import sample…")
-    }
-    TextField(
-        value = state.samplesSearch,
-        onValueChange = actions.onSamplesSearch,
-        label = { Text("Search samples") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-    ) {
-        for (category in listOf("All") + SampleCategory.entries.map { it.name }) {
-            ChoiceButton(category, state.samplesCategory == category) { actions.onSamplesCategory(category) }
-        }
-    }
-    val query = state.samplesSearch.trim()
-    val samples = state.samples.filter {
-        it.name.contains(query, ignoreCase = true) &&
-            (state.samplesCategory == "All" || state.samplesCategory == it.category.name)
-    }
-    if (samples.isEmpty()) {
-        Text(if (state.samples.isEmpty()) "No samples yet." else "Nothing matches.", color = TextDim)
-        return
-    }
-    val category = SampleStore.categoryForColumn(SampleBank.columnOf(state.selectedPad))
-    val suggested = if (query.isEmpty()) samples.filter { it.category == category }.take(3) else emptyList()
-    if (suggested.isNotEmpty()) {
-        Text("Suggested for ${state.padNames[state.selectedPad]}", style = MaterialTheme.typography.bodySmall, color = TextDim)
-        for (sample in suggested) SampleLibraryRow(sample, state, actions)
-    }
-    for (sample in samples - suggested.toSet()) SampleLibraryRow(sample, state, actions)
-}
-
-@Composable
-private fun SampleLibraryRow(sample: SampleInfo, state: PlayRxState, actions: PlayRxActions) {
-    HorizontalDivider(color = DarkTab)
-    Column(Modifier.padding(vertical = 4.dp)) {
-        Text(sample.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val tempo = sample.originalBpm?.let { "${bpmText(it)} BPM" } ?: "BPM unknown"
-        Text("$tempo · Key ${sample.sourceKeyLabel(sample.originalKeyMidi)}", style = MaterialTheme.typography.bodySmall, color = TextDim)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            ConsoleButton(if (state.audioPreviewId == sample.id) "Stop preview" else "Preview") {
-                actions.onSamplePreview(sample.id)
-            }
-            ConsoleButton("Assign…", highlighted = true) { actions.onOpenSampleSetup(sample.id) }
-            TextButton(onClick = { actions.onDeleteSample(sample.id) }) {
-                Text("Delete", color = MaterialTheme.colorScheme.error)
-            }
-        }
     }
 }
 
