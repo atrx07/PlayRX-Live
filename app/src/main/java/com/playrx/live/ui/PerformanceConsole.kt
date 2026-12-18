@@ -1,5 +1,10 @@
 package com.playrx.live.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -680,6 +685,7 @@ private fun PerformancePad(
     val input = state.padInput(pad)
     val currentActions by rememberUpdatedState(actions)
     val armed = pad in state.armedLoops
+    val stopping = pad in state.stoppingLoops
     val playing = pad in state.activeLoops || pad in state.heldGatePads
     val chosen = state.selectedPad == pad
     val mode = when {
@@ -689,6 +695,7 @@ private fun PerformancePad(
     }
     val color = columnColor(SampleBank.columnOf(pad))
     val status = when {
+        stopping -> "Stop queued"
         armed -> "Queued"
         pad in state.heldGatePads -> "Held"
         playing -> "Playing"
@@ -699,6 +706,7 @@ private fun PerformancePad(
     val meter = LocalCounters.current.pads[pad]
     val ink = Color.White.copy(alpha = 0.27f).compositeOver(color)
     val border = when {
+        stopping -> StopCue
         chosen -> TextMain
         armed -> AccentAmber
         playing -> color
@@ -724,7 +732,12 @@ private fun PerformancePad(
             }
         }
     } else {
-        Modifier.clickable(role = Role.Button, onClickLabel = if (input == PadInput.SELECT) "Select pad" else "Trigger pad") {
+        Modifier.clickable(role = Role.Button, onClickLabel = when {
+            input == PadInput.SELECT -> "Select pad"
+            input == PadInput.TRIGGER && stopping -> "Cancel stop"
+            input == PadInput.TRIGGER && armed -> "Cancel start"
+            else -> "Trigger pad"
+        }) {
             when (input) {
                 PadInput.SELECT -> actions.onPadSelect(pad)
                 PadInput.ONE_SHOT -> actions.onDrumPadClick(pad)
@@ -737,14 +750,18 @@ private fun PerformancePad(
         modifier.fillMaxWidth()
             .clip(shape)
             .background(panelColor)
-            .border(if (chosen || armed) 2.dp else 1.dp, border, shape)
+            .border(if (chosen || armed || stopping) 2.dp else 1.dp, border, shape)
             .then(press)
             .semantics {
                 selected = chosen
                 stateDescription = status ?: mode.label()
             },
     ) {
-        val tint = if (armed) AccentAmber else ink
+        val tint = when {
+            stopping -> StopCue
+            armed -> AccentAmber
+            else -> ink
+        }
         val detail = status ?: state.padSampleNames[pad] ?: mode.label()
         if (stack) {
             Column(
@@ -769,6 +786,24 @@ private fun PerformancePad(
                 }
             }
         }
+        if (stopping) StopIndicator(Modifier.align(Alignment.TopEnd))
+    }
+}
+
+private val StopCue = Color(0xFFFF9999)
+
+// Keep the beat ring readable. Only this square redraws while the stop is queued.
+@Composable
+private fun StopIndicator(modifier: Modifier) {
+    val blink = rememberInfiniteTransition(label = "Queued stop")
+    val alpha by blink.animateFloat(
+        initialValue = 1f, targetValue = .3f,
+        animationSpec = infiniteRepeatable(tween(300), RepeatMode.Reverse),
+        label = "Stop indicator",
+    )
+    Canvas(modifier.padding(3.dp).size(10.dp)) {
+        drawRect(DarkBg)
+        drawRect(StopCue, Offset(1.dp.toPx(), 1.dp.toPx()), Size(8.dp.toPx(), 8.dp.toPx()), alpha)
     }
 }
 

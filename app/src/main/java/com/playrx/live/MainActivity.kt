@@ -89,8 +89,7 @@ class MainActivity : ComponentActivity() {
     private var masterVolume by mutableStateOf(0.8f)
     private var delayOn by mutableStateOf(false)
     private var currentStep by mutableStateOf(-1)
-    private var activeLoops by mutableStateOf(setOf<Int>())
-    private var armedLoops by mutableStateOf(setOf<Int>())
+    private var loopStatus by mutableStateOf(PlaybackEngine.LoopStatus())
     private var heldGatePads by mutableStateOf(setOf<Int>())
     private var selectedPad by mutableStateOf(0)
     private var editPattern by mutableStateOf(false)
@@ -607,8 +606,7 @@ class MainActivity : ComponentActivity() {
     private fun resetTransportUi() {
         meterRevision++
         isPlaying = false
-        activeLoops = emptySet()
-        armedLoops = emptySet()
+        loopStatus = PlaybackEngine.LoopStatus()
         heldGatePads = emptySet()
         transportBar = 1
         transportBeat = 1
@@ -812,8 +810,9 @@ class MainActivity : ComponentActivity() {
             recordings = recordings,
             savedTake = savedTake,
             projectMessage = projectMessage,
-            activeLoops = activeLoops,
-            armedLoops = armedLoops,
+            activeLoops = loopStatus.active,
+            armedLoops = loopStatus.armed,
+            stoppingLoops = loopStatus.stopping,
             heldGatePads = heldGatePads,
             readMeters = engine::readMeters,
             meterRevision = meterRevision,
@@ -995,8 +994,7 @@ class MainActivity : ComponentActivity() {
                 if (engine.isRecording) patternVersion++
                 if (engine.recordMode == RecordMode.SONG) songVersion++
                 selectedPad = pad
-                activeLoops = engine.activeLoopPads()
-                armedLoops = engine.armedLoopPads()
+                loopStatus = engine.loopStatus()
                 isPlaying = engine.isPlaying
             }
         },
@@ -1246,8 +1244,7 @@ class MainActivity : ComponentActivity() {
         },
         onSampleUnload = {
             engine.clearImportedSample(selectedPad)
-            activeLoops = engine.activeLoopPads()
-            armedLoops = engine.armedLoopPads()
+            loopStatus = engine.loopStatus()
             sampleTempoDetectResult = null
             sampleVersion++
         },
@@ -1279,8 +1276,7 @@ class MainActivity : ComponentActivity() {
                 if (engine.importedPadAssignments().values.any { it.first == id }) sampleVersion++
                 engine.clearImportedSamplesById(id)
                 sampleList = SampleStore.loadManifest(this)
-                activeLoops = engine.activeLoopPads()
-                armedLoops = engine.armedLoopPads()
+                loopStatus = engine.loopStatus()
                 if (engine.importedSampleName(selectedPad) == null) sampleTempoDetectResult = null
             } else {
                 sampleImportError = "Could not delete that sample."
@@ -1430,8 +1426,7 @@ class MainActivity : ComponentActivity() {
             if (!engine.isPlaying) meterRevision++
             if (engine.isRecording) patternVersion++
             selectedPad = pad
-            activeLoops = engine.activeLoopPads()
-            armedLoops = engine.armedLoopPads()
+            loopStatus = engine.loopStatus()
             isPlaying = engine.isPlaying
         },
         onScaleSelect = { scale ->
@@ -1585,10 +1580,9 @@ class MainActivity : ComponentActivity() {
                 barProgress = progress
             }
         }
-        engine.onLoopsChanged = { loops ->
+        engine.onLoopsChanged = {
             mainHandler.post {
-                activeLoops = loops
-                armedLoops = engine.armedLoopPads()
+                loopStatus = engine.loopStatus()
                 heldGatePads = engine.activeGatePads()
                 isPlaying = engine.isPlaying
             }

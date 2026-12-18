@@ -36,7 +36,7 @@ import kotlin.math.sin
  * - Play modes: LOOP (repeat while active), ONE_SHOT (fire once),
  *   GATE (play while held).
  * - Per-pad: gain, stereo pan, one-pole
- *   low-pass filter, reverse, fade in/out, quantize (launch
+ *   low-pass filter, reverse, fade in/out, quantize (start and stop
  *   snapped to the next quantize boundary, in beats).
  *
  * Pitch + tempo, honestly: true independent pitch-shift +
@@ -104,7 +104,7 @@ data class PadSample(
     val fadeOutFrames: Int = 0,
     /** Hz, 20000 = fully open. */
     val filterCutoffHz: Float = 20000f,
-    /** Quantize launch in beats: 0 = none, 1 = beat, 4 = bar. */
+    /** Quantize loop starts and stops in beats: 0 = none, 1 = beat, 4 = bar. */
     val quantizeBeats: Float = 0f,
     val followProjectKey: Boolean = true,
     /** Retrigger count for ONE_SHOT / GATE pads (1 = once).

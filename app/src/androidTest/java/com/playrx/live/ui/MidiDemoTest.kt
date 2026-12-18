@@ -8,6 +8,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import com.playrx.live.MainActivity
@@ -61,6 +63,24 @@ class MidiDemoTest {
             ui.onNodeWithText("Groove").performClick()
             ui.waitUntil(5000) { engine.activeLoopPads() == setOf(8, 4, 5) }
         }
+    }
+
+    @Test fun tapAgainCancelsTheStopCueWithoutInterruptingTheLoop() {
+        val playback = engine
+        ui.runOnIdle { playback.stop() } // advance the mixer manually between taps
+        val pad = ui.onNodeWithText("P1")
+        pad.performClick()
+        playback.renderBlock(ShortArray(1024))
+        pad.performClick()
+        pad.assert(hasStateDescription("Stop queued"))
+        assertEquals(setOf(5), playback.activeLoopPads())
+        pad.performClick()
+        pad.assert(hasStateDescription("Playing"))
+        assertTrue(playback.stoppingLoopPads().isEmpty())
+        pad.performClick()
+        ui.onNodeWithText("Stop").performClick()
+        assertEquals(PlaybackEngine.LoopStatus(), playback.loopStatus())
+        pad.assert(hasStateDescription("Loop"))
     }
 
     @Test fun incomingMidiRetunesSoundingMelodyAssignedToKick() {

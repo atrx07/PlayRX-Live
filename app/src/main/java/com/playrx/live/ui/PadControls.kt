@@ -60,6 +60,7 @@ internal fun PlaybackEditor(state: PlayRxState, actions: PlayRxActions) {
             }
         } else PreviewButton(state, actions, Modifier.weight(1f))
     }
+    if (loop) Text("Quantize sets when the loop starts and stops.", color = TextDim, fontSize = 12.sp, lineHeight = 16.sp)
     if (state.sampleSnapToTempo && state.sampleOriginalBpm == null) {
         Text("Set source BPM in Harmony to sync the sample.", color = TextDim, fontSize = 12.sp)
     }

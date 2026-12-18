@@ -191,7 +191,7 @@ internal fun ProjectSettingsOverlay(state: PlayRxState, actions: PlayRxActions) 
                 value = state.masterVolume, onValueChange = actions.onVolumeChange, valueRange = 0f..1f,
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentAmber, inactiveTrackColor = DarkTab),
             )
-            Text("Default loop start for newly assigned loops", color = TextMain)
+            Text("Start and stop timing for new loops", color = TextMain)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((label, q) in listOf("Off" to 0f, "Beat" to 1f, "Bar" to 4f)) {
                     val sel = state.defaultQuantizeBeats == q

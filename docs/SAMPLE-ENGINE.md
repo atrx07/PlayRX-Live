@@ -96,12 +96,14 @@ Three user-reported bugs from phone testing, and their real causes:
 1. **Loops started mid-bar.** Imported loops were voiced the
    instant they were tapped, so a tap mid-bar started a loop
    mid-bar forever. Now loop pads tapped while the transport
-   runs are ARMED (white ring on the pad) and start at their
-   next quantize boundary — Bar by default, Beat or Off in the
-   EDIT panel. Tapping an armed pad cancels the arm; tapping a
-   playing loop stops it immediately. A tap while stopped starts
-   immediately and starts the transport. Synth loop pads use the
-   same arm path, so their patterns also start on a bar.
+   runs start and stop on the same grid. Choose Bar, Beat or Off
+   in Edit → Playback → Quantize. An amber cue marks a queued
+   start. A flashing red square marks a queued stop while the
+   loop plays to its boundary. Another tap cancels either cue.
+   The first loop starts immediately when transport is stopped.
+   Synth loops use the bar grid. The main Stop clears the queue.
+   MIDI Stop pauses immediately and applies queued stops before
+   Continue can resume the other loops.
 2. **Tempo snap did nothing.** Original BPM defaulted to the
    project BPM at import, so the snap rate was always 1.0x.
    Now the EDIT panel has Original BPM (60–180) and Original
@@ -142,7 +144,7 @@ still play out while paused.
   Driven by the engine's transport position, not by the UI clock.
 - **Project settings menu:** top-bar "Project" button opens a
   full-screen settings menu. BPM, project key, master volume,
-  default loop start (Off/Beat/Bar) and default snap for newly
+  default loop timing (Off/Beat/Bar) and default snap for newly
   assigned loops live there. MIXER is now only the per-column
   strips. Per-pad tempo/key/quantize for an already-assigned
   sample stay in EDIT.
@@ -262,4 +264,4 @@ error, so ×2/÷2 does not fix it — the slider does).
 
 Import reads explicit BPM and major/minor key labels in sample filenames. For missing fields it analyzes the audio. A stable single pitch can supply a root without a major/minor estimate. Short rhythmic loops can establish tempo from repeated attacks on a subdivision grid. The source BPM and key remain editable during assignment.
 
-New imported loops keep the source phrase length when syncing to tempo. **Fit length to whole bars** in assignment or Edit also stretches the phrase to the nearest complete bar count. Older saved assignments keep their previous whole-bar behavior. Launch quantization sets when the loop starts.
+New imported loops keep the source phrase length when syncing to tempo. **Fit length to whole bars** in assignment or Edit also stretches the phrase to the nearest complete bar count. Older saved assignments keep their previous whole-bar behavior. Quantization sets when the loop starts and stops.

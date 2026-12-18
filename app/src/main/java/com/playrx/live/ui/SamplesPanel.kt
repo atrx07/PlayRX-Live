@@ -306,7 +306,7 @@ internal fun SourceKeyControl(label: String, busy: Boolean, onSelect: (Int?) -> 
 
 @Composable
 private fun LoopLaunchControl(setup: PadSample, actions: PlayRxActions, busy: Boolean) {
-    Text("Loop launch", color = TextDim)
+    Text("Loop start and stop", color = TextDim)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for ((label, beats) in listOf("Immediate" to 0f, "Beat" to 1f, "Bar" to 4f)) {
             ChoiceButton(label, setup.quantizeBeats == beats, enabled = !busy) {

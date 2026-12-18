@@ -347,7 +347,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
     var onStepChanged: ((Int) -> Unit)? = null
     /** Bar (1-based), beat in bar (1..4), progress through the bar 0..1. */
     var onTransportPositionChanged: ((Int, Int, Float) -> Unit)? = null
-    var onLoopsChanged: ((Set<Int>) -> Unit)? = null
+    var onLoopsChanged: (() -> Unit)? = null
     var onMasterCaptureLimitReached: (() -> Unit)? = null
 
     // Sequencer: the selected sequence's cells are the pattern.
@@ -379,12 +379,9 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         if (songEnabled == enabled) return
         songEnabled = enabled
         if (!enabled) {
-            for (pad in songActivePads) {
-                activeLoops.remove(pad)
-                releasePad(pad)
-            }
+            for (pad in songActivePads) stopLoopPad(pad)
             songActivePads.clear()
-            onLoopsChanged?.invoke(activeLoops.toSet())
+            onLoopsChanged?.invoke()
         } else if (isPlaying) {
             updateSongClips((totalBeats / 4).toInt() + 1)
         }
@@ -400,10 +397,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         val songBar = ((bar - 1) % songTimeline.lengthBars.coerceAtLeast(1)) + 1
         val active = songTimeline.clipsAtBar(songBar)
         val want = active.map { it.pad }.toSet()
-        for (pad in songActivePads - want) {
-            activeLoops.remove(pad)
-            releasePad(pad)
-        }
+        for (pad in songActivePads - want) stopLoopPad(pad)
         for (clip in active) {
             val pad = clip.pad
             if (pad in songActivePads) continue
@@ -417,7 +411,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             }
         }
         songActivePads = want.toMutableSet()
-        onLoopsChanged?.invoke(activeLoops.toSet())
+        onLoopsChanged?.invoke()
     }
     @Volatile @set:Synchronized var isRecording: Boolean = false
 
@@ -464,14 +458,13 @@ class PlaybackEngine : MidiEngine.TimingTarget {
 
     private fun rawBarNow(): Int = (totalBeats / 4).toInt() + 1
 
-    /** Close one open SONG-record clip: the loop ran from its start
-     * bar to the current bar (at least 1 bar). Overlaps are refused
-     * by addClip and dropped silently. */
-    private fun closeSongRecordClip(pad: Int) {
+    /** A stop on a downbeat leaves the new bar free for the next clip. */
+    private fun closeSongRecordClip(pad: Int, endBeat: Double = totalBeats) {
         val startRaw = songRecordStarts.remove(pad) ?: return
         val lenBars = songTimeline.lengthBars.coerceAtLeast(1)
         val startBar = ((startRaw - 1) % lenBars) + 1
-        val length = (rawBarNow() - startRaw + 1).coerceIn(1, lenBars - startBar + 1)
+        val lastBar = kotlin.math.ceil((endBeat - 1e-9) / 4).toInt()
+        val length = (lastBar - startRaw + 1).coerceIn(1, lenBars - startBar + 1)
         songTimeline.addClip(SampleBank.columnOf(pad), startBar, length, pad, SampleBank.PAD_NAMES[pad])
     }
 
@@ -591,16 +584,25 @@ class PlaybackEngine : MidiEngine.TimingTarget {
     }
 
     private val activeLoops = mutableSetOf<Int>()
-    // Loop pads tapped while the transport is running, waiting for
-    // their quantize boundary (default: next bar). They are NOT in
-    // activeLoops until the boundary, so they make no sound before
-    // it — the whole point of bar sync is that a tap mid-bar must
-    // not start a loop mid-bar.
+    // A pad can have one pending toggle. Playing pads stay active until their
+    // stop boundary. Every other start/removal clears that pad's pending toggle.
     private val pendingLoops = mutableMapOf<Int, Double>()
+
+    data class LoopStatus(
+        val active: Set<Int> = emptySet(),
+        val armed: Set<Int> = emptySet(),
+        val stopping: Set<Int> = emptySet(),
+    )
+
     @Synchronized
-    fun armedLoopPads(): Set<Int> = pendingLoops.keys.toSet()
+    fun loopStatus() = LoopStatus(activeLoops.toSet(), armedLoopPads(), stoppingLoopPads())
+
     @Synchronized
-    fun armedLoopPadsWithBeat(): Map<Int, Double> = pendingLoops.toMap()
+    fun armedLoopPads(): Set<Int> = pendingLoops.keys - activeLoops
+    @Synchronized
+    fun armedLoopPadsWithBeat(): Map<Int, Double> = pendingLoops.filterKeys { it !in activeLoops }
+    @Synchronized
+    fun stoppingLoopPads(): Set<Int> = pendingLoops.keys.intersect(activeLoops)
 
     // Imported samples (SampleEngine, 2026-11-01): per pad, the raw
     // decoded frames + assignment + info, and the rendered buffer
@@ -762,7 +764,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         val scene = project.data.liveScenes.firstOrNull()
         if (scene != null) applyScene(scene, projectBoundary)
         else {
-            onLoopsChanged?.invoke(emptySet())
+            onLoopsChanged?.invoke()
             onSceneChanged?.invoke(null, null)
         }
         onProjectSwitched?.invoke(project.data)
@@ -786,12 +788,9 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         if (pads.isEmpty()) return
         importedPads = importedPads - pads
         for (pad in pads) {
-            releasePad(pad)
-            activeLoops.remove(pad)
-            pendingLoops.remove(pad)
-            songRecordStarts.remove(pad)
+            stopLoopPad(pad)
         }
-        onLoopsChanged?.invoke(activeLoops.toSet())
+        onLoopsChanged?.invoke()
     }
 
     internal fun loadedSource(info: SampleInfo): Pcm? = importedPads.values.firstOrNull {
@@ -931,12 +930,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             pad in 0 until SampleBank.PAD_COUNT &&
                 (importedPads[pad]?.assignment?.playMode?.let { it == PlayMode.LOOP } ?: SampleBank.isLoopPad(pad))
         }.toSet()
-        for (pad in sceneLoopPads - wanted) {
-            activeLoops.remove(pad)
-            releasePad(pad)
-            if (recordMode == RecordMode.SONG) closeSongRecordClip(pad)
-            sceneLoopPads.remove(pad)
-        }
+        for (pad in sceneLoopPads - wanted) stopLoopPad(pad, launchBeat)
         for (pad in wanted) {
             pendingLoops.remove(pad)
             if (pad !in activeLoops) {
@@ -945,7 +939,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             }
         }
         activeSceneId = scene.id
-        onLoopsChanged?.invoke(activeLoops.toSet())
+        onLoopsChanged?.invoke()
         onSceneChanged?.invoke(activeSceneId, null)
     }
 
@@ -995,7 +989,15 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         when (command) {
             MidiEngine.Transport.START -> startMidiTransport(beat, timestamp)
             MidiEngine.Transport.CONTINUE -> startMidiTransport(beat, timestamp, restart = false)
-            MidiEngine.Transport.STOP -> setPlaying(false)
+            MidiEngine.Transport.STOP -> {
+                // Pause immediately. Commit requested removals so they cannot
+                // restart on Continue. Other loops keep their resume position.
+                setPlaying(false)
+                val stopping = stoppingLoopPads()
+                for (pad in stopping) stopLoopPad(pad)
+                for (pad in activeLoops) if (pad !in importedPads) releasePad(pad)
+                if (stopping.isNotEmpty()) onLoopsChanged?.invoke()
+            }
             MidiEngine.Transport.POSITION -> seekMidiClock(beat)
             MidiEngine.Transport.PLAY -> Unit
         }
@@ -1078,16 +1080,11 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         val releasedGates = gateVoices.keys.filter { pad ->
             pads[pad]?.let { it.assignment.playMode != PlayMode.GATE } == true
         }
-        for (pad in stoppedPads) {
-            activeLoops.remove(pad)
-            pendingLoops.remove(pad)
-            if (recordMode == RecordMode.SONG) closeSongRecordClip(pad)
-            releasePad(pad)
-        }
+        for (pad in stoppedPads) stopLoopPad(pad)
         for (pad in releasedGates) releasePad(pad)
         importedPads = pads
         if (activeLoops.any { it in pads }) voiceSwapRequested = true
-        if (stoppedPads.isNotEmpty() || releasedGates.isNotEmpty()) onLoopsChanged?.invoke(activeLoops.toSet())
+        if (stoppedPads.isNotEmpty() || releasedGates.isNotEmpty()) onLoopsChanged?.invoke()
     }
 
     /** Keep a sounding loop at the same musical offset from its launch, including
@@ -1437,23 +1434,13 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         lastStep = -1
         totalBeats = 0.0
         sequenceStartBar = 0
-        onLoopsChanged?.invoke(emptySet())
+        onLoopsChanged?.invoke()
         onStepChanged?.invoke(-1)
         onTransportPositionChanged?.invoke(1, 1, 0f)
     }
 
-    /** Tap a pad. One-shots fire immediately; loop pads toggle.
-     *
-     * Bar sync (2026-11-02, the live-performance fix): a loop pad
-     * tapped while the transport is running does NOT start at the
-     * tap. It is armed and starts at its next quantize boundary —
-     * Bar (4 beats) by default for LOOP pads, Beat (1) if the pad's
-     * quantize is set to a beat, immediate if quantize is Off.
-     * A tap while the transport is stopped starts immediately and
-     * starts the transport (there is no bar to sync to yet).
-     * Tapping an armed pad again cancels the arm; tapping a playing
-     * loop stops it immediately (stop is not quantized).
-     */
+    /** Running loops start and stop on the same grid. A second tap before
+     * the boundary cancels either request. Off and stopped transport are immediate. */
     @Synchronized
     fun triggerPad(pad: Int) {
         if (pad !in 0 until SampleBank.PAD_COUNT) return
@@ -1471,36 +1458,17 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             else -> SampleBank.isLoopPad(pad)
         }
         if (isLooping) {
-            if (pendingLoops.containsKey(pad)) {
-                // Cancel the arm — no sound ever started.
-                pendingLoops.remove(pad)
-                onLoopsChanged?.invoke(activeLoops.toSet())
-            } else if (activeLoops.contains(pad)) {
-                activeLoops.remove(pad)
-                sceneLoopPads.remove(pad)
-                // Stop any still-playing voice of this loop pad.
-                releasePad(pad)
-                // SONG recording: stopping the loop closes its clip.
-                if (recordMode == RecordMode.SONG) closeSongRecordClip(pad)
-                onLoopsChanged?.invoke(activeLoops.toSet())
+            if (pendingLoops.remove(pad) != null) {
+                onLoopsChanged?.invoke()
+                return
+            }
+            val grid = assignment?.quantizeBeats ?: 4f
+            val wait = SampleEngine.beatsToNextQuantize(totalBeats, grid)
+            if (isPlaying && wait > 1e-6 && grid - wait > 1e-6) {
+                pendingLoops[pad] = totalBeats + wait
+                onLoopsChanged?.invoke()
             } else {
-                val quantize = assignment?.quantizeBeats ?: 4f
-                if (!isPlaying || quantize <= 0f) {
-                    startLoopPad(pad, imported, userInitiated = true)
-                } else {
-                    // Next boundary strictly after now: if the tap
-                    // lands exactly on a bar, start at once; otherwise
-                    // wait. totalBeats only advances while playing,
-                    // so the boundary is stable while paused.
-                    val q = quantize.toDouble()
-                    val boundary = kotlin.math.ceil(totalBeats / q) * q
-                    if (boundary <= totalBeats + 1e-6) {
-                        startLoopPad(pad, imported, userInitiated = true)
-                    } else {
-                        pendingLoops[pad] = boundary
-                        onLoopsChanged?.invoke(activeLoops.toSet())
-                    }
-                }
+                toggleLoopNow(pad, totalBeats)
             }
         } else {
             // SONG recording: a one-shot tap becomes a 1-bar clip
@@ -1516,23 +1484,41 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         }
     }
 
+    private fun toggleLoopNow(pad: Int, beat: Double) {
+        if (pad in activeLoops) {
+            stopLoopPad(pad, beat)
+            onLoopsChanged?.invoke()
+        } else {
+            startLoopPad(pad, importedSampleFor(pad), userInitiated = true, launchBeat = beat)
+        }
+    }
+
+    private fun stopLoopPad(pad: Int, beat: Double = totalBeats) {
+        pendingLoops.remove(pad)
+        activeLoops.remove(pad)
+        sceneLoopPads.remove(pad)
+        releasePad(pad)
+        if (recordMode == RecordMode.SONG) closeSongRecordClip(pad, beat)
+    }
+
     private fun startLoopPad(
         pad: Int, imported: Pcm?, userInitiated: Boolean = false, launchBeat: Double = totalBeats,
     ) {
+        pendingLoops.remove(pad)
         activeLoops.add(pad)
         // SONG recording: a loop the player starts becomes a clip
         // from this bar until the player stops it. Song-driven
         // starts (updateSongClips) are NOT recorded — they are the
         // timeline playing back, not a performance to capture.
         if (userInitiated && recordMode == RecordMode.SONG && pad !in songRecordStarts) {
-            songRecordStarts[pad] = rawBarNow()
+            songRecordStarts[pad] = (launchBeat / 4).toInt() + 1
         }
         if (!isPlaying) isPlaying = true
         // Loop pads with imported samples are voiced by the mixer;
         // synth loop pads use their 16-step pattern there. Imported
         // loops play as a whole buffer, looped by the voice below.
         if (imported != null) pending.add(Voice(imported, 0, 1f, pad, transportLocked = true, launchBeat = launchBeat))
-        onLoopsChanged?.invoke(activeLoops.toSet())
+        onLoopsChanged?.invoke()
     }
 
     // Pitch-shifted synth one-shots, cached per (pad, semitones):
@@ -1667,6 +1653,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             voices.add(v)
         }
 
+        var firstFrame = 0
         // Advance the transport clock and fire step events.
         // The clock ONLY advances while playing: pausing used to
         // keep totalBeats running, so a bar boundary computed
@@ -1677,10 +1664,8 @@ class PlaybackEngine : MidiEngine.TimingTarget {
             val pulse = midiPulse?.takeIf { it.isFresh(now) }
             val acquiring = pulse?.beat != null && pulse.beat + 1e-9 >= firstLockBeat
             if (acquiring) firstLockBeat = Double.POSITIVE_INFINITY
-            totalBeats = nextTransportBeat(blockFrames, pulse, presentationNanos, acquiring)
-            if (pulse?.beat != null && (acquiring || rawBarNow() != previousBar)) {
-                // Voices are about to render the first frame of this block.
-                // totalBeats already points to its end.
+            val endBeat = nextTransportBeat(blockFrames, pulse, presentationNanos, acquiring)
+            if (pulse?.beat != null && (acquiring || (endBeat / 4).toInt() + 1 != previousBar)) {
                 val outputBeat = pulse.beat + (presentationNanos - pulse.timestampNanos) * pulse.bpm / 60e9
                 for (voice in voices) {
                     if (!voice.transportLocked) continue
@@ -1697,17 +1682,26 @@ class PlaybackEngine : MidiEngine.TimingTarget {
                     }
                 }
             }
-            val project = nextProject
-            if (project != null && totalBeats + 1e-9 >= projectBoundary) switchProject(project)
-            val scene = queuedScene
-            if (scene != null && totalBeats + 1e-9 >= sceneBoundary) applyScene(scene, sceneBoundary)
-            // Fire any armed loops whose boundary this block crossed.
-            val due = pendingLoops.filter { it.value <= totalBeats + 1e-9 }.keys.toList()
-            for (pad in due) {
-                // Keep the musical boundary even when it fell inside a mixer block.
-                val launchBeat = pendingLoops.remove(pad) ?: continue
-                startLoopPad(pad, importedSampleFor(pad), userInitiated = true, launchBeat = launchBeat)
+            // A grid line can fall inside this buffer. Mix the outgoing pads up
+            // to that frame before changing the live set. Use the clock's actual
+            // advance, including MIDI corrections, without advancing it twice.
+            if (pendingLoops.isNotEmpty()) {
+                val firstBeat = if (acquiring)
+                    endBeat - blockFrames * pulse.bpm / (60.0 * SampleBank.SAMPLE_RATE) else totalBeats
+                while (pendingLoops.isNotEmpty()) {
+                    val boundary = pendingLoops.values.minOrNull() ?: break
+                    if (boundary > endBeat + 1e-9) break
+                    val frame = if (endBeat <= firstBeat) 0 else
+                        ((boundary - firstBeat) * blockFrames / (endBeat - firstBeat)).roundToInt().coerceIn(firstFrame, blockFrames)
+                    if (frame > firstFrame) mixFrames(outShorts, firstFrame, frame)
+                    firstFrame = frame
+                    totalBeats = boundary
+                    applyProjectAndScene()
+                    applyPadChanges()
+                }
             }
+            totalBeats = endBeat
+            applyProjectAndScene()
             val sequence = sequenceStore.selected()
             val sequencePosition = (totalBeats * 4).toInt() - sequenceStartBar * 16
             val step = sequencePosition.mod(sequence?.totalSteps ?: 16)
@@ -1772,6 +1766,25 @@ class PlaybackEngine : MidiEngine.TimingTarget {
                 }
             }
         }
+        if (firstFrame < blockFrames) mixFrames(outShorts, firstFrame, blockFrames)
+    }
+
+    private fun applyProjectAndScene() {
+        val project = nextProject
+        if (project != null && totalBeats + 1e-9 >= projectBoundary) switchProject(project)
+        val scene = queuedScene
+        if (scene != null && totalBeats + 1e-9 >= sceneBoundary) applyScene(scene, sceneBoundary)
+    }
+
+    private fun applyPadChanges() {
+        // Scenes and project changes take priority over older pad taps.
+        val due = pendingLoops.filterValues { it <= totalBeats + 1e-9 }
+        for ((pad, beat) in due) toggleLoopNow(pad, beat)
+        // Imported loops can launch between sequencer steps, too.
+        while (pending.isNotEmpty()) voices.add(pending.removeFirst())
+    }
+
+    private fun mixFrames(outShorts: ShortArray, firstFrame: Int, endFrame: Int) {
         // Live re-render swap: if BPM, key, Detect, or any
         // EDIT change re-rendered an imported loop that is
         // already sounding, swap its voice to the new buffer
@@ -1833,7 +1846,7 @@ class PlaybackEngine : MidiEngine.TimingTarget {
         val delaySamples = if (fx.delayEnabled) {
             FxMath.divisionFrames(fx.delayDivisionBeats, bpm, SampleBank.SAMPLE_RATE).coerceIn(1, delayBuf.size - 1)
         } else 0
-        for (frame in 0 until blockFrames) {
+        for (frame in firstFrame until endFrame) {
             // Sum voices per column, stereo: the per-column
             // filter and delay send work on column sums. Apply the
             // current pad gain and pan to every voice.

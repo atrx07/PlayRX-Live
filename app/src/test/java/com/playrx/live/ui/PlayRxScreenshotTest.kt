@@ -51,6 +51,7 @@ private fun playingState(): PlayRxState = PlayRxState(
     // Loop pads are columns 5 (Pad) and 7 (FX): pad 5 and pad 15.
     activeLoops = setOf(5, 15),
     armedLoops = setOf(13),
+    stoppingLoops = setOf(15),
     padSampleNames = mapOf(5 to "Warm pad.wav"),
     selectedPad = 5,
     projectKeyMidi = 5,

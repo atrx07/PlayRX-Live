@@ -51,6 +51,8 @@ data class PlayRxState(
     val activeLoops: Set<Int> = emptySet(),
     /** Loop pads tapped while playing, waiting for the next bar/beat. */
     val armedLoops: Set<Int> = emptySet(),
+    /** Audible pads scheduled to stop at their quantize boundary. */
+    val stoppingLoops: Set<Int> = emptySet(),
     val selectedPad: Int = 0,
     val editPattern: Boolean = false,
     val selectedTab: String = "LOOP",
@@ -98,7 +100,7 @@ data class PlayRxState(
     val sampleOriginalBpm: Float? = null,
     /** Original key (pitch class) of the selected pad's sample. */
     val sampleOriginalKey: Int? = null,
-    /** Quantize launch for the selected pad's sample: 0 = off, 1 = beat, 4 = bar. */
+    /** Quantize start and stop for the selected pad's sample: 0 = off, 1 = beat, 4 = bar. */
     val sampleQuantizeBeats: Float = 4f,
     /** Result of the last Detect-tempo run, shown in EDIT. */
     val sampleTempoDetectResult: String? = null,

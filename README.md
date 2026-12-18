@@ -21,12 +21,18 @@ Blank projects label each column by color, then number its rows from 1 to 6. The
 
 A playing pad's ring follows its own sample, including its trim and time stretch. The number counts beats within that sample. **LOOP** tracks the longest active loop, **SEQ** follows the selected pattern, **DRUM** counts the four beats of the bar and **SONG** counts bars through the arrangement. Without an active loop, **LOOP** follows the bar.
 
+### Time a loop swap
+
+For imported loops, set both pads to **Bar** under **Edit → Playback → Quantize**. Close Edit. With playback running, tap the outgoing pad and the incoming pad before the same downbeat. The outgoing loop keeps playing with a flashing red stop square. The incoming loop shows an amber cue. Tap either pad again before the downbeat to cancel its request.
+
+**Beat** makes the change on the next beat and **Off** makes it immediately. Built-in loops use **Bar**. The first loop starts immediately when the transport is stopped. The main **Stop** button silences the set and clears the queue. With MIDI clock follow enabled, keyboard Stop pauses transport immediately and completes queued stops. Continue resumes the remaining loops.
+
 ## Edit a pad
 
 Open **Edit** with the pencil on the tool rail. On a wide landscape screen, tap pads in **Select** mode to move between them without triggering sounds. Tap **Select** to switch to **Play** for live triggering. On any screen, tap the pad name to choose another pad. The editor stays on the same tab.
 
 - **Waveform** lets you drag the edges to trim a sample, set fades, replace it or unload it. **Expand** gives you a larger waveform. **Preview** plays the edited sound once without launching a loop.
-- **Playback** sets Loop, One-shot or Gate. Choose the launch boundary for loops or the repeat count for other modes. Time stretch, reverse, grid cutting and bar fitting live here.
+- **Playback** sets Loop, One-shot or Gate. Choose the start and stop timing for loops or the repeat count for other modes. Time stretch, reverse, grid cutting and bar fitting live here.
 - **Sound** has gain, pan, transpose and the low-pass filter. Pad level, mute and solo work on built-in sounds too. Double-tap a slider to reset it.
 - **Harmony** shows the source key, MIDI chord, total pitch shift and output key. A held chord is the last recognized chord after you release the keys. Enable **Follow MIDI** for the pad and global chord following to track the keyboard. Detect or correct the source key and BPM here. Those two values apply to all pads using that sample.
 
